@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route } from 'react-router';
 import { Layout } from './components/Layout';
+import { SecurityApprovalsButton } from './components/ApprovalBell';
 import { ChatPage } from './pages/ChatPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -185,7 +186,13 @@ export default function App() {
 
 
   if (!setupDone) {
-    return <SetupScreen onReady={handleSetupReady} />;
+    return (
+      <div className="relative h-full">
+        <div className="absolute right-3 top-2 z-40"><SecurityApprovalsButton /></div>
+        <SetupScreen onReady={handleSetupReady} />
+        <Toaster position="bottom-right" />
+      </div>
+    );
   }
 
   return (

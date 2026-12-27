@@ -124,7 +124,19 @@ def discover_engines(config: JarvisConfig) -> List[Tuple[str, InferenceEngine]]:
 
     Results are sorted with the config default engine first.
     """
-    _maybe_register_mining_sidecar_engine()
+    policy = None
+    try:
+        from openjarvis.security.local_only import LocalOnlyPolicy
+
+        policy = LocalOnlyPolicy.from_config(config)
+    except Exception:
+        logger.exception("Could not initialize local-only policy; denying discovery")
+        return []
+
+    # A mining sidecar may point to a remote service; never register it in a
+    # local-only profile, before it can become a probe candidate.
+    if not policy.enabled:
+        _maybe_register_mining_sidecar_engine()
 
     # Probe engines concurrently: each health() does a blocking network
     # check with its own timeout, so a serial loop costs the SUM of all
@@ -132,11 +144,13 @@ def discover_engines(config: JarvisConfig) -> List[Tuple[str, InferenceEngine]]:
     # threads collapses that to roughly the slowest single probe. The
     # healthy.sort() below normalizes order, so completion order is
     # irrelevant and the result is identical to the serial version (#263).
-    keys = list(EngineRegistry.keys())
+    keys = [key for key in EngineRegistry.keys() if policy.allows_engine(key)]
 
     def _probe(key: str) -> Tuple[str, InferenceEngine] | None:
         try:
             engine = _make_engine(key, config)
+            if not policy.allows_engine(key, engine):
+                return None
             if engine.health():
                 return (key, engine)
         except Exception as exc:
@@ -195,16 +209,27 @@ def get_engine(
     Returns ``(key, engine_instance)`` or ``None`` if no engine is available.
     """
 
-    def _usable(engine: InferenceEngine) -> bool:
-        return engine.health() and (model is None or engine.can_serve(model))
+    from openjarvis.security.local_only import LocalOnlyPolicy
+
+    policy = LocalOnlyPolicy.from_config(config)
+    if model is not None and not policy.allows_model(model):
+        logger.warning("Model %r is blocked by local-only policy", model)
+        return None
+
+    def _usable(key: str, engine: InferenceEngine) -> bool:
+        return policy.allows_engine(key, engine) and engine.health() and (
+            model is None or engine.can_serve(model)
+        )
 
     if engine_key:
-        if not EngineRegistry.contains(engine_key):
+        if not (
+            EngineRegistry.contains(engine_key) and policy.allows_engine(engine_key)
+        ):
             logger.warning("Requested engine %r is not registered", engine_key)
             return None
         try:
             engine = _make_engine(engine_key, config)
-            if _usable(engine):
+            if _usable(engine_key, engine):
                 return (engine_key, engine)
         except Exception as exc:
             logger.debug("Engine %r health check failed: %s", engine_key, exc)
@@ -223,7 +248,7 @@ def get_engine(
         try:
             engine = _make_engine(default_key, config)
             default_is_cloud = bool(getattr(engine, "is_cloud", default_is_cloud))
-            if _usable(engine):
+            if _usable(default_key, engine):
                 return (default_key, engine)
         except Exception as exc:
             logger.debug("Engine %r health check failed: %s", default_key, exc)
@@ -231,7 +256,9 @@ def get_engine(
     candidates = [
         (key, engine)
         for key, engine in discover_engines(config)
-        if key != default_key and (model is None or engine.can_serve(model))
+        if key != default_key
+        and policy.allows_engine(key, engine)
+        and (model is None or engine.can_serve(model))
     ]
     if not candidates:
         return None

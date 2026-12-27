@@ -1423,9 +1423,9 @@ class ChannelConfig:
 class CapabilitiesConfig:
     """RBAC capability system settings."""
 
-    enabled: bool = False
+    enabled: bool = True
     policy_path: str = ""
-    default_deny: bool = False
+    default_deny: bool = True
 
 
 @dataclass(slots=True)
@@ -1451,8 +1451,21 @@ class SecurityConfig:
     local_engine_bypass: bool = False
     local_tool_bypass: bool = False
     profile: str = ""
+    # Personal JARVIS defaults to Ollama-only inference.  This does not turn
+    # off ordinary web access; it prevents hosted model engines/fallbacks.
+    local_only: bool = True
+    local_only_engines: List[str] = field(default_factory=lambda: ["ollama"])
+    local_only_models: List[str] = field(
+        default_factory=lambda: ["qwen3.5:9b", "gpt-oss:20b"]
+    )
     # Directories file_read/file_write may touch; empty means unrestricted.
-    allowed_dirs: List[str] = field(default_factory=list)
+    allowed_dirs: List[str] = field(default_factory=lambda: ["J:/Workspace"])
+    # Outbound network is mediated by the Personal JARVIS broker.  Allowlist
+    # entries are hostnames only; empty means no general internet access.
+    network_allowlist: List[str] = field(default_factory=list)
+    network_timeout_seconds: float = 20.0
+    network_max_retries: int = 1
+    security_log_dir: str = "J:/Logs/Security"
     vault_key_path: str = field(
         default_factory=lambda: str(get_config_dir() / ".vault_key")
     )

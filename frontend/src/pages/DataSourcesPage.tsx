@@ -16,6 +16,7 @@ import {
 } from '../lib/api';
 import type { ChannelBinding, ManagedAgent, MemoryStats, MemorySearchResult } from '../lib/api';
 import { getBase, isTauri, authHeaders } from '../lib/api';
+import { openApprovalWindow } from '../lib/approval-bridge';
 import {
   Database, MessageSquare, Loader2, Brain, Search, FolderOpen, FileText,
   Mail, Hash, MessageCircle, CalendarDays, Contact, StickyNote, BookText,
@@ -25,6 +26,10 @@ import type { LucideIcon } from 'lucide-react';
 import { SOURCE_CATALOG } from '../types/connectors';
 import type { ConnectRequest, ConnectorMeta, SyncStatus, OAuthSetupInfo } from '../types/connectors';
 import { listConnectors, connectSource, disconnectSourceUntilComplete, getConnector, getSyncStatus, triggerSync, startServerOAuth } from '../lib/connectors-api';
+
+function rssApprovalNotice(id?: string) {
+  return id ? `Find approval ${id} in Security approvals.` : 'Review the request in Security approvals.';
+}
 
 // ---------------------------------------------------------------------------
 // Inline connect form (reused from AgentsPage pattern)
@@ -162,6 +167,7 @@ function GenericConnectPanel({
 }) {
   const [oauthSetup, setOauthSetup] = useState<OAuthSetupInfo | null>(null);
   const [feedUrls, setFeedUrls] = useState('');
+  const [scheduleFeeds, setScheduleFeeds] = useState(false);
 
   useEffect(() => {
     if (authType !== 'oauth') return;
@@ -195,12 +201,21 @@ function GenericConnectPanel({
             rows={4}
             style={{ width: '100%', padding: '7px 10px', background: 'var(--color-bg)', border: '1px solid var(--color-border)', borderRadius: 4, color: 'var(--color-text)', fontSize: 12, marginBottom: 6, boxSizing: 'border-box' }}
           />
+          <label className="mb-2 flex items-center gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={scheduleFeeds}
+              onChange={(event) => setScheduleFeeds(event.target.checked)}
+              disabled={loading || disabled}
+            />
+            Request hourly sync for 24 hours
+          </label>
           <button
-            onClick={() => onConnect({ config: { feeds } })}
+            onClick={() => onConnect({ config: { feeds, scheduled: scheduleFeeds } })}
             disabled={loading || disabled || feeds.length === 0}
             style={{ width: '100%', padding: 8, background: loading || disabled || feeds.length === 0 ? 'var(--color-disabled-bg)' : 'var(--color-accent-purple)', color: 'var(--color-on-accent)', border: 'none', borderRadius: 6, fontSize: 12, cursor: loading || disabled || feeds.length === 0 ? 'default' : 'pointer' }}
           >
-            {loading ? 'Connecting...' : 'Save feeds'}
+            {loading ? 'Submitting…' : 'Request feed approval'}
           </button>
         </div>
       );
@@ -663,13 +678,20 @@ export function SyncStatusDisplay({
 }) {
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState('');
+  const [syncNotice, setSyncNotice] = useState('');
 
   const handleSync = async () => {
     if (disabled || sync?.state === 'stopping') return;
     setSyncing(true);
     setSyncError('');
+    setSyncNotice('');
     try {
-      await triggerSync(connectorId);
+      const result = await triggerSync(connectorId);
+      if (result.status === 'pending_approval') {
+        setSyncNotice(rssApprovalNotice(result.approval_id));
+        if (isTauri()) await openApprovalWindow();
+        return;
+      }
       onSyncTriggered();
     } catch (err: any) {
       setSyncError(err.message || 'Sync failed');
@@ -795,6 +817,7 @@ export function SyncStatusDisplay({
             {syncError}
           </div>
         )}
+        {syncNotice && <p role="status" className="mt-1 text-xs">{syncNotice}</p>}
       </div>
     );
   }
@@ -831,6 +854,7 @@ export function SyncStatusDisplay({
           {syncError}
         </div>
       )}
+      {syncNotice && <p role="status" className="mt-1 text-xs">{syncNotice}</p>}
     </div>
   );
 }
@@ -896,6 +920,7 @@ function DataSourcesSection() {
 
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [connectStage, setConnectStage] = useState<string>('');
+  const [rssNotice, setRssNotice] = useState('');
   const [connectError, setConnectError] = useState<string>('');
 
   useEffect(() => () => disconnectAbortRef.current?.abort(), []);
@@ -956,6 +981,11 @@ function DataSourcesSection() {
     setConnectError('');
     try {
       const resp = req === null ? null : await connectSource(id, req);
+      if (resp?.status === 'pending_approval') {
+        setRssNotice(rssApprovalNotice(resp.approval_id));
+        if (isTauri()) await openApprovalWindow();
+        return;
+      }
 
       // OAuth connectors (Google Drive/Calendar/Contacts/Gmail/Tasks): pasting
       // a Client ID / Secret only registers the app credentials. The backend
@@ -1112,6 +1142,23 @@ function DataSourcesSection() {
                       disabled={connectorActionsBusy}
                       onSyncTriggered={loadConnectors}
                     />
+                    {c.connector_id === 'news_rss' && (
+                      <details className="mt-2 text-xs">
+                        <summary className="cursor-pointer">Edit RSS feed approval</summary>
+                        <div className="mt-2">
+                          <GenericConnectPanel
+                            connectorId={c.connector_id}
+                            displayName={c.display_name}
+                            authType={c.auth_type}
+                            loading={loading && connectingId === c.connector_id}
+                            disabled={connectorActionsBusy}
+                            onConnect={(req) => void handleConnect(c.connector_id, req)}
+                            onOAuthStart={() => {}}
+                          />
+                          {rssNotice && <p role="status">{rssNotice}</p>}
+                        </div>
+                      </details>
+                    )}
                     {disconnectError?.id === c.connector_id && (
                       <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 4 }}>
                         Disconnect failed: {disconnectError.message}
@@ -1286,6 +1333,9 @@ function DataSourcesSection() {
                       <div style={{ fontSize: 11, color: 'var(--color-error)', marginTop: 6 }}>
                         {connectError}
                       </div>
+                    )}
+                    {c.connector_id === 'news_rss' && rssNotice && (
+                      <p role="status" className="mt-2 text-xs">{rssNotice}</p>
                     )}
                   </div>
                 )}

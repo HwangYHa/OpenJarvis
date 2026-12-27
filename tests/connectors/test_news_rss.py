@@ -2,16 +2,60 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import stat
+import time
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from openjarvis.connectors._stubs import Document
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.security.audit import AuditLogger
+from openjarvis.security.capabilities import CapabilityPolicy
+from openjarvis.security.personal import (
+    ApprovalExecutionRegistry,
+    ApprovalManager,
+    OutboundNetworkPolicy,
+    PolicyDenied,
+)
+
+
+def _dns_answer(ip="93.184.216.34", port=443):
+    return (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
+
+
+def _capability(*hosts, scheduler=False):
+    policy = CapabilityPolicy(default_deny=True)
+    for host in hosts:
+        policy.grant("desktop", "web:read", host)
+        if scheduler:
+            policy.grant("rss:scheduler", "web:read", host)
+    return policy
+
+
+def _propose(connector, **kwargs):
+    manager = ApprovalManager()
+    registry = ApprovalExecutionRegistry()
+    runs = []
+    schedules = []
+    request_id = connector.request_access(
+        manager, registry, start_sync=runs.append, start_scheduler=schedules.append,
+        **kwargs,
+    )
+    return manager, registry, request_id, runs, schedules
+
+
+def _approve(proposal):
+    manager, registry, request_id, runs, schedules = proposal
+    manager.decide(request_id, True)
+    result = registry.execute(request_id, user_id="desktop")
+    assert result.success
+    return runs, schedules
 
 
 def test_news_rss_registered():
@@ -84,7 +128,10 @@ def connector(tmp_path):
         ),
         encoding="utf-8",
     )
-    return NewsRSSConnector(config_path=str(config_path))
+    return NewsRSSConnector(
+        config_path=str(config_path), capability_policy=_capability("example.com"),
+        network_policy=OutboundNetworkPolicy(),
+    )
 
 
 def test_is_connected(connector):
@@ -113,7 +160,8 @@ def test_sync_rss_feed(connector):
         "openjarvis.connectors.news_rss._fetch_feed",
         return_value=_SAMPLE_RSS,
     ):
-        docs = list(connector.sync())
+        runs, _ = _approve(_propose(connector))
+        docs = list(runs[0].sync())
 
     assert len(docs) == 3
     assert all(isinstance(d, Document) for d in docs)
@@ -144,13 +192,17 @@ def test_sync_atom_feed(tmp_path):
         ),
         encoding="utf-8",
     )
-    c = NewsRSSConnector(config_path=str(config_path))
+    c = NewsRSSConnector(
+        config_path=str(config_path), capability_policy=_capability("example.com"),
+        network_policy=OutboundNetworkPolicy(),
+    )
 
     with patch(
         "openjarvis.connectors.news_rss._fetch_feed",
         return_value=_SAMPLE_ATOM,
     ):
-        docs = list(c.sync())
+        runs, _ = _approve(_propose(c))
+        docs = list(runs[0].sync())
 
     assert len(docs) == 1
     assert docs[0].title == "Atom Entry"
@@ -164,7 +216,8 @@ def test_sync_filters_by_since(connector):
         return_value=_SAMPLE_RSS,
     ):
         # Only items after April 1 12:00 should come through
-        docs = list(connector.sync(since=datetime(2026, 4, 1, 11, 0, 0)))
+        runs, _ = _approve(_propose(connector))
+        docs = list(runs[0].sync(since=datetime(2026, 4, 1, 11, 0, 0)))
 
     assert len(docs) == 2
     assert docs[0].title == "Article Two"
@@ -176,12 +229,134 @@ def test_disconnect(connector):
     assert connector.is_connected() is False
 
 
+def test_legacy_feed_cannot_sync_automatically(connector):
+    from openjarvis.connectors.scheduler import SyncScheduler
+
+    engine = MagicMock()
+    engine.sync.side_effect = lambda source: list(source.sync())
+    scheduler = SyncScheduler(engine)
+    scheduler.add(connector)
+    with patch("socket.getaddrinfo") as dns, patch(
+        "openjarvis.connectors.news_rss._request_feed",
+    ) as send:
+        assert scheduler.run_once() == {}
+    dns.assert_not_called()
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["denied", "expired", "changed", "capability"])
+def test_manual_access_requires_current_exact_approval(
+    connector, tmp_path, monkeypatch, outcome,
+):
+    now = time.monotonic()
+    monkeypatch.setattr(
+        "openjarvis.security.personal.time",
+        SimpleNamespace(monotonic=lambda: now, time=time.time),
+    )
+    manager, registry, request_id, runs, _ = _propose(connector)
+    if outcome == "denied":
+        manager.cancel(request_id)
+        registry.discard(request_id)
+    elif outcome == "expired":
+        now += manager.ttl_seconds + 1
+    elif outcome == "changed":
+        (tmp_path / "news_rss.json").write_text(
+            '{"feeds":[{"url":"https://example.com/other"}]}', encoding="utf-8",
+        )
+    else:
+        connector._capability_policy.deny("desktop", "web:read")
+
+    with (
+        patch("socket.getaddrinfo") as dns,
+        patch("openjarvis.connectors.news_rss._request_feed") as send,
+        pytest.raises(PolicyDenied),
+    ):
+        manager.decide(request_id, True)
+        registry.execute(request_id, user_id="desktop")
+    assert runs == []
+    dns.assert_not_called()
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["expiry", "scheduler_denied", "url_changed"])
+def test_scheduled_grant_checks_lease_caller_and_exact_url(
+    tmp_path, monkeypatch, reason,
+):
+    from openjarvis.connectors.news_rss import NewsRSSConnector
+    from openjarvis.connectors.scheduler import SyncScheduler
+
+    path = tmp_path / "feeds.json"
+    capability = _capability("feeds.example", scheduler=True)
+    connector = NewsRSSConnector(
+        config_path=str(path), capability_policy=capability,
+        network_policy=OutboundNetworkPolicy(),
+    )
+    with patch("socket.getaddrinfo", return_value=[_dns_answer()]):
+        _, schedules = _approve(_propose(
+            connector, feeds=[{"url": "https://feeds.example/rss?edition=one"}],
+            scheduled=True,
+        ))
+    engine = MagicMock()
+    engine.sync.side_effect = lambda source: len(list(source.sync()))
+    scheduler = SyncScheduler(engine)
+    scheduler.add(schedules[0])
+    with patch("openjarvis.connectors.news_rss._fetch_feed", return_value=_SAMPLE_RSS):
+        assert scheduler.run_once() == {"news_rss": 3}
+
+    if reason == "expiry":
+        now = time.monotonic() + 25 * 3600
+        monkeypatch.setattr(
+            "openjarvis.connectors.news_rss.time",
+            SimpleNamespace(monotonic=lambda: now),
+        )
+    elif reason == "scheduler_denied":
+        capability.deny("rss:scheduler", "web:read")
+    else:
+        path.write_text(
+            '{"feeds":[{"url":"https://feeds.example/rss?edition=two"}]}',
+            encoding="utf-8",
+        )
+    with patch("socket.getaddrinfo") as dns, patch(
+        "openjarvis.connectors.news_rss._request_feed",
+    ) as send:
+        assert scheduler.run_once() == {}
+    dns.assert_not_called()
+    send.assert_not_called()
+
+
+def test_schedule_without_scheduler_capability_stops_before_dns(tmp_path):
+    from openjarvis.connectors.news_rss import NewsRSSConnector
+
+    path = tmp_path / "feeds.json"
+    connector = NewsRSSConnector(
+        config_path=str(path), capability_policy=_capability("feeds.example"),
+        network_policy=OutboundNetworkPolicy(),
+    )
+    proposal = _propose(
+        connector, feeds=[{"url": "https://feeds.example/rss"}], scheduled=True,
+    )
+    with (
+        patch("socket.getaddrinfo") as dns,
+        pytest.raises(PolicyDenied, match="web_read_denied"),
+    ):
+        _approve(proposal)
+    dns.assert_not_called()
+    assert not path.exists()
+    assert proposal[-1] == []
+
+
 def test_configure_rejects_private_network_feed(tmp_path):
     from openjarvis.connectors.news_rss import NewsRSSConnector
 
-    connector = NewsRSSConnector(config_path=str(tmp_path / "feeds.json"))
-    with pytest.raises(ValueError, match="not allowed"):
-        connector.configure([{"url": "http://127.0.0.1:8080/private.xml"}])
+    connector = NewsRSSConnector(
+        config_path=str(tmp_path / "feeds.json"),
+        capability_policy=_capability("127.0.0.1"),
+    )
+    with (
+        patch("socket.getaddrinfo", return_value=[_dns_answer("127.0.0.1")]),
+        pytest.raises(PolicyDenied, match="not allowed"),
+    ):
+        _approve(_propose(connector, feeds=[{"url": "http://127.0.0.1:8080/private.xml"}]))
     assert not (tmp_path / "feeds.json").exists()
 
 
@@ -193,22 +368,23 @@ def test_fetch_feed_rechecks_redirect_target():
     redirect.headers = {"location": "http://169.254.169.254/latest/meta-data"}
 
     with (
-        patch(
-            "openjarvis.connectors.news_rss._validate_feed_url",
-            side_effect=[MagicMock(), ValueError("RSS feed URL is not allowed")],
-        ),
+        patch("socket.getaddrinfo", return_value=[_dns_answer()]) as resolve,
         patch(
             "openjarvis.connectors.news_rss._request_feed",
             return_value=redirect,
         ) as request_feed,
-        pytest.raises(ValueError, match="not allowed"),
+        pytest.raises(ValueError, match="final RSS URL"),
     ):
-        _fetch_feed("https://example.com/feed.xml")
+        _fetch_feed(
+            "https://example.com/feed.xml", policy=OutboundNetworkPolicy(),
+            check_approval=lambda: None,
+        )
 
     request_feed.assert_called_once()
+    resolve.assert_called_once()
 
 
-def test_fetch_feed_pins_the_verified_address_against_dns_rebinding():
+def test_fetch_feed_pins_the_verified_address_and_ignores_proxies(monkeypatch):
     from openjarvis.connectors.news_rss import _fetch_feed
 
     public_answer = [
@@ -260,8 +436,10 @@ def test_fetch_feed_pins_the_verified_address_against_dns_rebinding():
         def close(self):
             pass
 
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy"):
+        monkeypatch.setenv(name, "http://proxy.example:8000")
+    monkeypatch.setenv("NO_PROXY", "")
     with (
-        patch("openjarvis.security.ssrf.check_ssrf", return_value=None),
         patch(
             "openjarvis.connectors.news_rss.socket.getaddrinfo",
             side_effect=[public_answer, rebound_private_answer],
@@ -271,16 +449,21 @@ def test_fetch_feed_pins_the_verified_address_against_dns_rebinding():
             _Connection,
         ),
     ):
-        xml = _fetch_feed("http://feeds.example/rss.xml")
+        xml = _fetch_feed(
+            "http://feeds.example/rss.xml",
+            policy=OutboundNetworkPolicy(request_timeout=7),
+            check_approval=lambda: None,
+        )
 
     assert "Test Feed" in xml
     assert resolve.call_count == 1
     assert calls[0]["host"] == "feeds.example"
     assert calls[0]["pinned_ip"] == "93.184.216.34"
+    assert calls[0]["timeout"] == 7
     assert calls[0]["headers"]["Host"] == "feeds.example"
 
 
-def test_fetch_feed_rejects_private_answer_after_initial_ssrf_check():
+def test_fetch_feed_rejects_private_dns_answer():
     from openjarvis.connectors.news_rss import _fetch_feed
 
     private_answer = [
@@ -293,17 +476,158 @@ def test_fetch_feed_rejects_private_answer_after_initial_ssrf_check():
         )
     ]
     with (
-        patch("openjarvis.security.ssrf.check_ssrf", return_value=None),
         patch(
             "openjarvis.connectors.news_rss.socket.getaddrinfo",
             return_value=private_answer,
         ),
         patch("openjarvis.connectors.news_rss._PinnedHTTPConnection") as connection,
-        pytest.raises(ValueError, match="non-public IP"),
+        pytest.raises(ValueError, match="Non-public destination"),
     ):
-        _fetch_feed("http://feeds.example/rss.xml")
+        _fetch_feed(
+            "http://feeds.example/rss.xml", policy=OutboundNetworkPolicy(),
+            check_approval=lambda: None,
+        )
 
     connection.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("url", "answers", "reason", "dns_calls"),
+    [
+        ("https://user:secrettest@feeds.example/rss", [], "url_credentials", 0),
+        ("https://@feeds.example/rss", [], "url_credentials", 0),
+        ("https://other.example/rss?key=secrettest", [], "host_not_allowlisted", 0),
+        (
+            "https://feeds.example/rss?key=secrettest",
+            [_dns_answer(), _dns_answer("10.0.0.1")],
+            "non_public_ip",
+            1,
+        ),
+    ],
+)
+def test_fetch_policy_records_denial_before_http(
+    tmp_path, url, answers, reason, dns_calls,
+):
+    from openjarvis.connectors.news_rss import _fetch_feed
+    db = tmp_path / "audit.db"
+    audit = AuditLogger(db_path=db)
+    try:
+        policy = OutboundNetworkPolicy(
+            search_allowlist=["feeds.example"], audit_logger=audit,
+        )
+        with (
+            patch("socket.getaddrinfo", return_value=answers) as resolve,
+            patch("openjarvis.connectors.news_rss._PinnedHTTPSConnection") as connect,
+            pytest.raises(ValueError, match="not allowed"),
+        ):
+            _fetch_feed(url, policy=policy, check_approval=lambda: None)
+        assert resolve.call_count == dns_calls
+        connect.assert_not_called()
+        events = audit.query(event_type="outbound_network_decision")
+        assert len(events) == 1
+        assert events[0].action_taken == "denied"
+        assert json.loads(events[0].content_preview) == {
+            "source": "news_rss.fetch", "capability": "web:read", "reason": reason,
+        }
+    finally:
+        audit.close()
+    assert b"secrettest" not in db.read_bytes()
+
+
+def test_configure_and_sync_use_process_policy_and_audit_web_read(
+    tmp_path, monkeypatch,
+):
+    from httpx import Response
+
+    from openjarvis.connectors.news_rss import NewsRSSConnector
+    from openjarvis.core.config import JarvisConfig
+
+    config = JarvisConfig()
+    db = tmp_path / "audit.db"
+    config.security.audit_log_path = str(db)
+    config.security.network_allowlist = ["feeds.example"]
+    config.security.network_timeout_seconds = 7
+    monkeypatch.setattr("openjarvis.connectors.news_rss.load_config", lambda: config)
+    path = tmp_path / "feeds.json"
+    url = "https://feeds.example/rss?key=secrettest"
+    connector = NewsRSSConnector(
+        config_path=str(path), capability_policy=_capability("feeds.example"),
+    )
+    with (
+        patch("socket.getaddrinfo", return_value=[_dns_answer()]),
+        patch.object(
+            OutboundNetworkPolicy, "validate", autospec=True,
+            side_effect=OutboundNetworkPolicy.validate,
+        ) as validate,
+        patch(
+            "openjarvis.connectors.news_rss._request_feed",
+            return_value=Response(200, text=_SAMPLE_RSS, request=MagicMock()),
+        ) as request,
+    ):
+        _approve(_propose(connector, feeds=[{"url": url}]))
+        request.assert_not_called()
+        runs, _ = _approve(_propose(connector))
+        assert [doc.title for doc in runs[0].sync()][0] == "Article One"
+
+    assert validate.call_count == 2
+    for call in validate.call_args_list:
+        assert call.kwargs["capability"] == "web:read"
+        assert call.kwargs["configured_host"] == "feeds.example"
+        assert call.kwargs["allow_external"] is True
+    request.assert_called_once()
+    assert request.call_args.kwargs["timeout"] == 7
+    assert request.call_args.args[1].addresses == ("93.184.216.34",)
+    audit = AuditLogger(db_path=db)
+    try:
+        events = audit.query(event_type="outbound_network_decision")
+        assert len(events) == 2
+        assert all(event.action_taken == "allowed" for event in events)
+        decisions = [json.loads(event.content_preview) for event in events]
+        assert {
+            (item["source"], item["capability"], item["reason"]) for item in decisions
+        } == {
+            ("news_rss.configure", "web:read", "policy_allowed"),
+            ("news_rss.fetch", "web:read", "policy_allowed"),
+        }
+        assert audit.verify_chain() == (True, None)
+    finally:
+        audit.close()
+    log_bytes = db.read_bytes()
+    assert b"secrettest" not in log_bytes
+    assert b"Article One" not in log_bytes
+
+
+@pytest.mark.parametrize("redirect_host", ["outside.example", "feeds.example"])
+def test_redirect_is_denied_before_second_http_and_audited(tmp_path, redirect_host):
+    from openjarvis.connectors.news_rss import _fetch_feed
+
+    audit = AuditLogger(db_path=tmp_path / "audit.db")
+    try:
+        policy = OutboundNetworkPolicy(audit_logger=audit)
+        redirect = MagicMock(status_code=302, headers={
+            "location": f"https://{redirect_host}/other?key=secrettest",
+        })
+        with (
+            patch("socket.getaddrinfo", return_value=[_dns_answer()]) as resolve,
+            patch(
+                "openjarvis.connectors.news_rss._request_feed", return_value=redirect,
+            ) as request,
+            pytest.raises(ValueError, match="final RSS URL"),
+        ):
+            _fetch_feed(
+                "https://feeds.example/rss?key=secrettest", policy=policy,
+                check_approval=lambda: None,
+            )
+        request.assert_called_once()
+        resolve.assert_called_once()
+        events = audit.query(event_type="outbound_network_decision")
+        assert {event.action_taken for event in events} == {"allowed", "denied"}
+        assert len(events) == 2
+        details = {json.loads(event.content_preview)["reason"] for event in events}
+        assert details == {"policy_allowed", "redirect_not_approved"}
+    finally:
+        audit.close()
+    assert b"secrettest" not in (tmp_path / "audit.db").read_bytes()
 
 
 def test_https_connection_uses_url_hostname_for_tls_sni():
@@ -343,15 +667,11 @@ def test_configure_writes_private_atomic_config(tmp_path):
     from openjarvis.connectors.news_rss import NewsRSSConnector
 
     path = tmp_path / "feeds.json"
-    connector = NewsRSSConnector(config_path=str(path))
-    with (
-        patch("openjarvis.security.ssrf.check_ssrf", return_value=None),
-        patch(
-            "openjarvis.connectors.news_rss._resolve_host_addresses",
-            return_value=("93.184.216.34",),
-        ),
-    ):
-        connector.configure([{"url": "https://example.com/feed.xml"}])
+    connector = NewsRSSConnector(
+        config_path=str(path), capability_policy=_capability("example.com"),
+    )
+    with patch("socket.getaddrinfo", return_value=[_dns_answer()]):
+        _approve(_propose(connector, feeds=[{"url": "https://example.com/feed.xml"}]))
 
     assert connector.is_connected()
     if os.name != "nt":

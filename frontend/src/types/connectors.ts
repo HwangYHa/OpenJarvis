@@ -79,7 +79,8 @@ export interface ConnectRequest {
 export interface ConnectResponse {
   connector_id: string;
   connected: boolean;
-  status: "connected" | "pending" | "oauth_required" | "disconnected";
+  status: "connected" | "pending" | "pending_approval" | "oauth_required" | "disconnected";
+  approval_id?: string;
   oauth_start?: string;
   sync_status?: string | null;
 }

@@ -202,6 +202,10 @@ class ToolExecutor:
         agent_id: str = "",
         boundary_guard: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
+        approval_manager: Optional[Any] = None,
+        approval_requested_callback: Optional[Callable[[Any, ToolCall], None]] = None,
+        audit_logger: Optional[Any] = None,
+        emergency_stop: Optional[Any] = None,
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -212,6 +216,10 @@ class ToolExecutor:
         self._agent_id = agent_id
         self._boundary_guard = boundary_guard
         self._rate_limiter = rate_limiter
+        self._approval_manager = approval_manager
+        self._approval_requested_callback = approval_requested_callback
+        self._audit_logger = audit_logger
+        self._emergency_stop = emergency_stop
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -248,7 +256,27 @@ class ToolExecutor:
             with self._taint_lock:
                 self._session_taint = None
 
-    def execute(self, tool_call: ToolCall) -> ToolResult:
+    def _audit_approval(self, event: str, approval_id: str, tool_name: str) -> None:
+        """Record lifecycle metadata without persisting tool arguments."""
+        if self._audit_logger is None:
+            return
+        try:
+            from openjarvis.security.types import SecurityEvent, SecurityEventType
+
+            self._audit_logger.log(
+                SecurityEvent(
+                    event_type=SecurityEventType.TOOL_EXECUTED,
+                    timestamp=time.time(),
+                    content_preview=(
+                        f"approval_id={approval_id}; tool={tool_name}"
+                    ),
+                    action_taken=event,
+                )
+            )
+        except Exception:
+            logger.debug("Approval audit write failed", exc_info=True)
+
+    def execute(self, tool_call: ToolCall, *, approval_id: str = "") -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
         tool = self._tools.get(tool_call.name)
         if tool is None:
@@ -276,6 +304,16 @@ class ToolExecutor:
                 ),
                 success=False,
             )
+
+        if self._emergency_stop is not None:
+            try:
+                self._emergency_stop.check()
+            except Exception as exc:
+                return ToolResult(
+                    tool_name=tool_call.name,
+                    content=f"Security block: {exc}",
+                    success=False,
+                )
 
         # Rate limiting — checked before any other gate so a hammering
         # agent/skill can't burn through boundary/capability/taint checks.
@@ -399,7 +437,84 @@ class ToolExecutor:
 
         # Confirmation check for sensitive tools
         if tool.spec.requires_confirmation:
-            if not self._interactive or self._confirm_callback is None:
+            # API/GUI integrations can create a one-shot, argument-bound
+            # approval in trusted code.  A model cannot mint a valid id.
+            embedded_id = params.pop("_approval_id", "")
+            if embedded_id and self._approval_requested_callback is not None:
+                return ToolResult(
+                    tool_name=tool_call.name,
+                    content="Approval IDs must be supplied by the server continuation.",
+                    success=False,
+                )
+            approval_id = approval_id or embedded_id
+            if self._approval_manager is not None:
+                if not approval_id:
+                    try:
+                        target = str(
+                            params.get("path")
+                            or params.get("target")
+                            or params.get("command")
+                            or ""
+                        )
+                        register = self._approval_requested_callback
+                        if register is None:
+                            raise RuntimeError(
+                                "No server-side approval continuation is available"
+                            )
+                        # Rebuild from parsed arguments so the registered
+                        # continuation is canonical and has no model-supplied
+                        # internal fields such as _approval_id/_taint.
+                        continuation = ToolCall(
+                            id=tool_call.id,
+                            name=tool_call.name,
+                            arguments=json.dumps(params, sort_keys=True),
+                        )
+
+                        def register_if_running(item: Any) -> None:
+                            if self._emergency_stop is not None:
+                                self._emergency_stop.check()
+                            register(item, continuation)
+
+                        approval = self._approval_manager.request(
+                            tool_call.name,
+                            params,
+                            reason=tool.spec.description,
+                            target=target,
+                            before_publish=register_if_running,
+                        )
+                        self._audit_approval(
+                            "approval_requested", approval.id, tool_call.name
+                        )
+                    except Exception:
+                        return ToolResult(
+                            tool_name=tool_call.name,
+                            content="Unable to register the action for approval.",
+                            success=False,
+                            metadata={"approval_registration_failed": True},
+                        )
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            "User approval pending for this exact tool call "
+                            f"(approval_id={approval.id})."
+                        ),
+                        success=False,
+                        metadata={"approval_id": approval.id, "pending": True},
+                    )
+                try:
+                    self._approval_manager.consume(
+                        approval_id, tool_call.name, params
+                    )
+                    self._audit_approval(
+                        "approval_consumed", approval_id, tool_call.name
+                    )
+                except Exception as exc:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=f"User approval required: {exc}",
+                        success=False,
+                    )
+            elif not self._interactive or self._confirm_callback is None:
                 return ToolResult(
                     tool_name=tool_call.name,
                     content=(
@@ -409,8 +524,9 @@ class ToolExecutor:
                     ),
                     success=False,
                 )
-            prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
-            if not self._confirm_callback(prompt):
+            elif not self._confirm_callback(
+                f"Allow execution of tool '{tool_call.name}' with args {params}?"
+            ):
                 return ToolResult(
                     tool_name=tool_call.name,
                     content=f"Tool '{tool_call.name}' execution denied by user.",

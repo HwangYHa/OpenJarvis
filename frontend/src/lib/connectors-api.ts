@@ -150,7 +150,12 @@ export async function getSyncStatus(id: string): Promise<SyncStatus> {
   return res.json();
 }
 
-export async function triggerSync(id: string): Promise<{ connector_id: string; chunks_indexed: number; status: string }> {
+export async function triggerSync(id: string): Promise<{
+  connector_id: string;
+  chunks_indexed?: number;
+  status: string;
+  approval_id?: string;
+}> {
   const res = await apiFetch(`/v1/connectors/${encodeURIComponent(id)}/sync`, {
     method: 'POST',
   });

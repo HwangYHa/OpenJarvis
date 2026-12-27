@@ -267,6 +267,219 @@ def test_factory_overrides_prebuilt_executor_identity_at_server_boundary() -> No
     )
 
 
+def test_factory_wires_primary_chat_executor_to_approval_registry() -> None:
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.core.types import ToolCall
+    from openjarvis.security.personal import ApprovalManager, EmergencyStop
+    from openjarvis.tools._stubs import BaseTool, ToolSpec
+
+    class _WriteTool(BaseTool):
+        @property
+        def spec(self) -> ToolSpec:
+            return ToolSpec(
+                name="primary_chat_write_probe",
+                description="Approval wiring probe.",
+                requires_confirmation=True,
+            )
+
+        def execute(self, **params):
+            raise AssertionError("Approval must be required before execution")
+
+    approvals = ApprovalManager()
+    stop = EmergencyStop()
+    agent = OrchestratorAgent(MagicMock(), "model", tools=[_WriteTool()])
+    app = create_app(
+        MagicMock(),
+        "model",
+        agent=agent,
+        approval_manager=approvals,
+        emergency_stop=stop,
+        config=_runtime_config(),
+    )
+
+    executor = agent._executor
+    assert executor._approval_manager is approvals
+    assert executor._emergency_stop is stop
+    pending = executor.execute(
+        ToolCall("primary-chat", "primary_chat_write_probe", "{}")
+    )
+    assert pending.metadata["pending"] is True
+    pending_id = pending.metadata["approval_id"]
+    assert app.state.approval_manager.is_pending(pending_id)
+    assert app.state.approval_execution_registry.contains(pending_id)
+
+
+@pytest.mark.parametrize(
+    "outcome", ["approve", "deny", "cancel", "expired", "stopped", "restart", "failed"]
+)
+def test_chat_pending_approval_is_listed_and_resumed_by_the_same_app(
+    tmp_path, monkeypatch, outcome
+) -> None:
+    """Exercise the production SSE, trusted API and file tool in one app."""
+    import json
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.security import personal
+    from openjarvis.security.personal import (
+        ApprovalManager,
+        EmergencyStop,
+        TrustedUISessionManager,
+    )
+    from openjarvis.tools.file_write import FileWriteTool
+
+    target = tmp_path / "approved-by-chat.txt"
+    arguments = json.dumps({"path": target.name, "content": "safe", "mode": "append"})
+    engine = MagicMock()
+    engine.engine_id = "mock"
+    engine.generate.return_value = {
+        "content": "",
+        "tool_calls": [
+            {"id": "chat-call", "name": "file_write", "arguments": arguments}
+        ],
+        "usage": {},
+        "finish_reason": "tool_calls",
+    }
+    approvals = ApprovalManager(ttl_seconds=60)
+    tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
+    execute = MagicMock(wraps=tool.execute)
+    monkeypatch.setattr(tool, "execute", execute)
+    agent = OrchestratorAgent(
+        engine, "qwen3.5:9b", tools=[tool]
+    )
+    config = _config()
+    config.security.local_only = False
+    context = SecurityContext(
+        engine=engine,
+        approvals=approvals,
+        emergency_stop=EmergencyStop(),
+        ui_sessions=TrustedUISessionManager(),
+    )
+    setup = MagicMock(side_effect=AssertionError("CLI security context was rebuilt"))
+    monkeypatch.setattr("openjarvis.security.setup_security", setup)
+    app = create_app(
+        engine,
+        "qwen3.5:9b",
+        agent=agent,
+        security_context=context,
+        config=config,
+    )
+    setup.assert_not_called()
+    assert agent._executor._approval_manager is context.approvals
+    assert app.state.approval_manager is context.approvals
+    assert app.state.approval_ui_sessions is context.ui_sessions
+    execute_call = MagicMock(wraps=agent._executor.execute)
+    monkeypatch.setattr(agent._executor, "execute", execute_call)
+
+    def trusted_headers(app):
+        session = app.state.approval_ui_sessions.issue_for_desktop("test-user")
+        return {
+            "x-approval-session": session.id,
+            "x-approval-token": session.token,
+            "x-approval-csrf": session.csrf_token,
+        }
+
+    headers = trusted_headers(app)
+    if outcome == "failed":
+        monkeypatch.setattr(
+            app.state.approval_execution_registry,
+            "register",
+            MagicMock(side_effect=RuntimeError("registration failed")),
+        )
+
+    list_url = "/v1/security/approvals"
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "qwen3.5:9b",
+                "messages": [{"role": "user", "content": "create the test file"}],
+                "stream": True,
+            },
+        )
+        assert response.status_code == 200
+        assert response.text.endswith("data: [DONE]\n\n")
+        status, = (
+            json.loads(event.split("\ndata: ", 1)[1])
+            for event in response.text.split("\n\n")
+            if event.startswith("event: execution_status\n")
+        )
+        assert not target.exists()
+        execute.assert_not_called()
+        execute_call.assert_called_once()
+        execute_call.reset_mock()
+        assert client.get(list_url).status_code == 403
+        listed = client.get(list_url, headers=headers)
+        assert listed.status_code == 200
+        if outcome == "failed":
+            assert status == {"state": "failed"}
+            assert listed.json()["actions"] == []
+            engine.generate.assert_called_once()
+            return
+
+        assert status["state"] == "pending_approval"
+        approval_id = status["approval_id"]
+        assert [item["id"] for item in listed.json()["actions"]] == [approval_id]
+        assert approvals.is_pending(approval_id)
+        assert app.state.approval_execution_registry.contains(approval_id)
+        path = f"{list_url}/{approval_id}"
+
+        if outcome == "restart":
+            restarted = create_app(
+                engine,
+                "qwen3.5:9b",
+                config=_runtime_config(),
+                approval_manager=ApprovalManager(),
+                approval_ui_sessions=TrustedUISessionManager(),
+            )
+            with TestClient(restarted) as new_client:
+                assert new_client.get(list_url, headers=headers).status_code == 403
+                new_headers = trusted_headers(restarted)
+                assert new_client.get(list_url, headers=new_headers).json() == {
+                    "actions": [], "count": 0
+                }
+                old_approval = new_client.post(f"{path}/approve", headers=new_headers)
+                assert old_approval.status_code == 409
+            assert not target.exists()
+            execute.assert_not_called()
+            return
+
+        if outcome == "expired":
+            now = time.monotonic()
+            monkeypatch.setattr(
+                personal, "time", SimpleNamespace(monotonic=lambda: now + 61)
+            )
+            assert client.get(list_url, headers=headers).json()["count"] == 0
+            assert not app.state.approval_execution_registry.contains(approval_id)
+        elif outcome == "stopped":
+            app.state.emergency_stop.activate()
+            assert client.get(list_url, headers=headers).json()["count"] == 0
+            assert not app.state.approval_execution_registry.contains(approval_id)
+            app.state.emergency_stop.clear()
+
+        decision = outcome if outcome in {"deny", "cancel"} else "approve"
+        decided = client.post(f"{path}/{decision}", headers=headers)
+        if outcome in {"expired", "stopped"}:
+            assert decided.status_code == 409
+        else:
+            assert decided.status_code == 200
+            assert decided.json()["status"] == {
+                "approve": "completed", "deny": "denied", "cancel": "cancelled"
+            }[outcome]
+        assert client.get(list_url, headers=headers).json()["count"] == 0
+        assert client.post(f"{path}/approve", headers=headers).status_code == 409
+        if outcome == "approve":
+            assert target.read_text(encoding="utf-8") == "safe"
+            execute.assert_called_once()
+            execute_call.assert_called_once()
+        else:
+            assert not target.exists()
+            execute.assert_not_called()
+            execute_call.assert_not_called()
+
+
 @pytest.mark.parametrize("profile", ["", "personal", "shared", "server"])
 def test_factory_rejects_invalid_enabled_policy_in_every_profile(tmp_path, profile):
     config = _config()

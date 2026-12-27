@@ -162,6 +162,14 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     engine = request.app.state.engine
     agent = getattr(request.app.state, "agent", None)
     model = request_body.model
+    from openjarvis.security.local_only import LocalOnlyPolicy
+
+    policy = LocalOnlyPolicy.from_config(getattr(request.app.state, "config", None))
+    if not policy.allows_model(model):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Model {model!r} is blocked by the local-only policy",
+        )
     use_server_agent = (
         agent is not None
         and not request_body.tools
@@ -762,6 +770,7 @@ def _handle_agent(
                     role="assistant",
                     content=result.content,
                     audio=audio_meta,
+                    execution=_execution_status_from_metadata(result.metadata),
                 ),
                 finish_reason="stop",
             )
@@ -769,6 +778,23 @@ def _handle_agent(
         usage=usage,
         complexity=complexity_info,
     )
+
+
+def _execution_status_from_metadata(metadata: dict[str, Any]) -> dict[str, str] | None:
+    """Return a client-safe, server-authored action state when present.
+
+    The pending ID correlates a Chat result with the trusted approval list.
+    The approval API still requires its separate trusted-session credentials.
+    """
+    state = metadata.get("execution_state")
+    if not isinstance(state, str) or not state:
+        return None
+    status = {"state": state}
+    approval_id = metadata.get("approval_id")
+    if state == "pending_approval" and isinstance(approval_id, str):
+        if len(approval_id) == 32 and all(c in "0123456789abcdef" for c in approval_id):
+            status["approval_id"] = approval_id
+    return status
 
 
 async def _handle_agent_stream(
@@ -847,6 +873,17 @@ async def _handle_agent_stream(
                 choices=[StreamChoice(delta=DeltaMessage(content=content))],
             )
             yield f"data: {content_chunk.model_dump_json()}\n\n"
+
+        execution = (
+            response.choices[0].message.execution if response.choices else None
+        )
+        if execution is not None:
+            # Do not overload a completion delta with runtime state.  Named
+            # SSE permits clients to render "waiting for approval" without
+            # treating conversational text as evidence of execution.
+            import json as _json
+
+            yield f"event: execution_status\ndata: {_json.dumps(execution)}\n\n"
 
         import json as _json
 
@@ -1226,6 +1263,9 @@ async def list_models(request: Request) -> ModelListResponse:
     # retain provider-qualified IDs owned by configured engines like LiteLLM or NIM.
     # Fall back to direct Ollama query only when the engine returns nothing.
     engine = request.app.state.engine
+    from openjarvis.security.local_only import LocalOnlyPolicy
+
+    policy = LocalOnlyPolicy.from_config(request.app.state.config)
     all_ids = await asyncio.to_thread(engine.list_models)
     known_models = set(all_ids)
     model_ids = [
@@ -1241,7 +1281,9 @@ async def list_models(request: Request) -> ModelListResponse:
     # Keep embed-only models out of the chat model picker. They still work for
     # memory/retrieval via the embedder path; putting them in /v1/models made
     # the UI auto-select nomic-embed-text and fail every generation with 400.
-    model_ids = [m for m in model_ids if not is_embed_only_model(m)]
+    model_ids = [
+        m for m in model_ids if not is_embed_only_model(m) and policy.allows_model(m)
+    ]
 
     # Put the server's configured model first. The web UI auto-selects
     # chatModels[0] when it has no stored preference, so without this the
@@ -1340,6 +1382,14 @@ async def reload_cloud_engine(request: Request):
     key so that cloud models become available without a full app restart.
     """
     import os
+
+    from openjarvis.security.local_only import LocalOnlyPolicy
+
+    if LocalOnlyPolicy.from_config(getattr(request.app.state, "config", None)).enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="Cloud engine reload is disabled by Local-Only policy",
+        )
 
     submitted_keys: dict[str, str] | None = None
     try:

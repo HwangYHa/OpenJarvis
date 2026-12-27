@@ -1327,11 +1327,20 @@ async def _stream_managed_agent(
     stream_tool_executor = ToolExecutor(
         tools=resolved_toolkit.instances,
         bus=bus,
-        interactive=True,
-        confirm_callback=lambda _prompt: True,
         capability_policy=getattr(app_state, "capability_policy", None),
         rate_limiter=getattr(app_state, "rate_limiter", None),
         agent_id=agent_id,
+        approval_manager=getattr(app_state, "approval_manager", None),
+        approval_requested_callback=(
+            lambda approval, call: app_state.approval_execution_registry.register(
+                approval.id,
+                stream_tool_executor,
+                call,
+                expires_at=approval.expires_at,
+            )
+        ),
+        audit_logger=getattr(app_state, "audit_logger", None),
+        emergency_stop=getattr(app_state, "emergency_stop", None),
     )
     # The executor is request-local, but the conversation is not: seed taint
     # from replayed history so data returned by a tool in an earlier request

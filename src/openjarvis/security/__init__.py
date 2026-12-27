@@ -20,6 +20,11 @@ class SecurityContext:
     capability_policy: Any = None
     audit_logger: Any = None
     rate_limiter: Any = None
+    network_policy: Any = None
+    approvals: Any = None
+    file_policy: Any = None
+    emergency_stop: Any = None
+    ui_sessions: Any = None
 
 
 def setup_security(
@@ -39,6 +44,17 @@ def setup_security(
     from openjarvis.security.guardrails import GuardrailsEngine
     from openjarvis.security.scanner import PIIScanner, SecretScanner
     from openjarvis.security.types import RedactionMode
+
+    # Local-only is first so scanner wrappers cannot expose a hosted engine.
+    if getattr(config.security, "local_only", False):
+        from openjarvis.security.local_only import LocalOnlyEngine, LocalOnlyPolicy
+
+        # The configured key remains the outer policy identity. A MultiEngine
+        # is checked again per request by LocalOnlyEngine before delegation.
+        engine_key = getattr(config.engine, "default", "")
+        engine = LocalOnlyEngine(
+            engine, LocalOnlyPolicy.from_config(config), engine_key
+        )
 
     # Scanners + engine wrapping
     try:
@@ -83,10 +99,9 @@ def setup_security(
                 and not config.security.capabilities.policy_path
             ):
                 for cap in (
-                    "file:read",
-                    "network:fetch",
                     "memory:read",
                     "memory:write",
+                    "local:inference",
                 ):
                     cap_policy.grant("_default", cap)
         except Exception as exc:
@@ -125,11 +140,32 @@ def setup_security(
     except Exception as exc:
         logger.debug("Failed to set up audit logger: %s", exc)
 
+    # Explicit broker objects avoid an unsafe process-wide monkey patch of
+    # third-party HTTP/subprocess libraries. Tool and connector wiring must
+    # receive this context to gain the enforcement boundary.
+    from openjarvis.security.personal import (
+        ApprovalManager,
+        EmergencyStop,
+        FileAccessPolicy,
+        OutboundNetworkPolicy,
+        TrustedUISessionManager,
+    )
+
+    network_policy = OutboundNetworkPolicy.from_config(
+        config.security, audit_logger=audit,
+    )
+    file_policy = FileAccessPolicy(getattr(config.security, "allowed_dirs", ()))
+
     return SecurityContext(
         engine=engine,
         capability_policy=cap_policy,
         audit_logger=audit,
         rate_limiter=rate_limiter,
+        network_policy=network_policy,
+        approvals=ApprovalManager(),
+        file_policy=file_policy,
+        emergency_stop=EmergencyStop(),
+        ui_sessions=TrustedUISessionManager(),
     )
 
 
@@ -153,9 +189,22 @@ __all__ = [
     "is_private_ip",
     "is_sensitive_file",
     "setup_security",
+    "PolicyDenied",
+    "OutboundNetworkPolicy",
+    "ApprovalManager",
+    "FileAccessPolicy",
+    "EmergencyStop",
 ]
 
 _LAZY_EXPORTS = {
+    "PolicyDenied": ("openjarvis.security.personal", "PolicyDenied"),
+    "OutboundNetworkPolicy": (
+        "openjarvis.security.personal",
+        "OutboundNetworkPolicy",
+    ),
+    "ApprovalManager": ("openjarvis.security.personal", "ApprovalManager"),
+    "FileAccessPolicy": ("openjarvis.security.personal", "FileAccessPolicy"),
+    "EmergencyStop": ("openjarvis.security.personal", "EmergencyStop"),
     "AuditLogger": ("openjarvis.security.audit", "AuditLogger"),
     "BaseScanner": ("openjarvis.security._stubs", "BaseScanner"),
     "DEFAULT_SENSITIVE_PATTERNS": (

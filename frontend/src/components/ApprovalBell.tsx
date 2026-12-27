@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, XCircle } from 'lucide-react';
+import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, ShieldCheck, XCircle } from 'lucide-react';
+import { toast } from 'sonner';
 import { approveAction, denyAction, fetchPendingApprovals } from '../lib/api';
 import type { PendingApproval } from '../lib/api';
+import { isTauri } from '../lib/api';
+import { openApprovalWindow } from '../lib/approval-bridge';
 
 const TIER_STYLES: Record<string, { label: string; color: string; bg: string }> = {
   trivial: { label: 'Trivial', color: 'var(--color-text-secondary)', bg: 'color-mix(in srgb, var(--color-text-secondary) 10%, transparent)' },
@@ -18,6 +21,27 @@ function timeAgo(iso: string): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
   return `${Math.floor(h / 24)}d ago`;
+}
+
+export function SecurityApprovalsButton() {
+  if (!isTauri()) return null;
+
+  return (
+    <button
+      type="button"
+      data-security-approvals-entry
+      onClick={() => {
+        void openApprovalWindow().catch((error: unknown) => {
+          toast.error('Could not open Security approvals', { description: String(error) });
+        });
+      }}
+      className="inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium cursor-pointer hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2"
+      style={{ borderColor: 'var(--color-border)', color: 'var(--color-text)' }}
+    >
+      <ShieldCheck size={16} aria-hidden="true" />
+      Security approvals
+    </button>
+  );
 }
 
 export function ApprovalBell() {
@@ -75,13 +99,15 @@ export function ApprovalBell() {
   const count = approvals.length;
 
   return (
-    <div ref={containerRef} className="fixed top-2 right-12 z-40">
+    <div ref={containerRef} className="relative">
       {/* Bell trigger */}
       <button
+        type="button"
         onClick={() => setOpen(o => !o)}
         className="relative p-2 rounded-lg transition-colors cursor-pointer"
-        title="Agent approvals"
-        aria-label="Agent approvals"
+        title="Proactive agent approvals"
+        aria-label="Proactive agent approvals"
+        aria-expanded={open}
         style={{
           color: count > 0 ? 'var(--color-text)' : 'var(--color-text-secondary)',
           background: open
@@ -121,7 +147,7 @@ export function ApprovalBell() {
             <div className="flex items-center gap-2">
               <Bell size={13} style={{ color: 'var(--color-accent)' }} />
               <span className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
-                Agent Approvals
+                Proactive agent approvals
               </span>
             </div>
             {count > 0 && (

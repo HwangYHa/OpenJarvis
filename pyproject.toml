@@ -278,7 +278,12 @@ exclude = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
 markers = [
+    "integration: integration test; may require an explicitly provisioned local service",
+    "deployment: packaging or release integration test; excluded from local smoke runs",
+    "external: requires explicitly approved external network access",
+    "windows: requires Windows-native runtime",
     "amd: requires AMD GPU",
     "apple: requires Apple Silicon",
     "cloud: requires cloud API keys",

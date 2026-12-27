@@ -44,13 +44,16 @@ export async function saveCloudKey(keyName: string, keyValue: string): Promise<v
 // This avoids hardcoding the port — the Rust backend is the single
 // source of truth for JARVIS_PORT.
 let _tauriApiBase: string | null = null;
+let _tauriTestProfile = false;
 
 /** Pre-fetch the API base URL from the Tauri backend (call once at init). */
 export async function initApiBase(): Promise<void> {
   if (!isTauri()) return;
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    _tauriApiBase = await invoke<string>('get_api_base');
+    const config = await invoke<string | { url: string; testProfile: boolean }>('get_api_base');
+    _tauriApiBase = typeof config === 'string' ? config : config.url;
+    _tauriTestProfile = typeof config !== 'string' && config.testProfile;
   } catch {
     // Command may not exist on older builds; fall through to default.
   }
@@ -70,6 +73,9 @@ const getSettingsApiUrl = (): string => {
 };
 
 export const getBase = (): string => {
+  // The isolated Desktop must use the same backend as its trusted approval
+  // window even if an API URL was saved in settings or baked into the bundle.
+  if (_tauriTestProfile && _tauriApiBase) return _tauriApiBase;
   const settingsUrl = getSettingsApiUrl();
   if (settingsUrl) return settingsUrl;
   if (import.meta.env.VITE_API_URL) return import.meta.env.VITE_API_URL;

@@ -709,28 +709,182 @@ def test_connect_weather_requires_location(app, tmp_path: Path) -> None:
         _instances.pop("weather", None)
 
 
-def test_connect_news_rss_requires_and_persists_feeds(app, tmp_path: Path) -> None:
-    """A local connector with required setup cannot claim success for ``{}``."""
-    from openjarvis.connectors.news_rss import NewsRSSConnector
-    from openjarvis.server.connectors_router import _instances
-
-    path = tmp_path / "news_rss.json"
-    instance = NewsRSSConnector(config_path=str(path))
-    instance.sync = lambda **_kwargs: iter(())
-    _instances["news_rss"] = instance
-    try:
+def test_connect_news_rss_requires_and_persists_feeds(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    app, path, headers = _trusted_rss_app(tmp_path, ["example.com"])
+    monkeypatch.setattr(
+        "socket.getaddrinfo",
+        lambda *_args: [(None, None, None, "", ("93.184.216.34", 443))],
+    )
+    with app:
         assert app.post("/v1/connectors/news_rss/connect", json={}).status_code == 400
         resp = app.post(
             "/v1/connectors/news_rss/connect",
-            json={"config": {"feeds": [{"url": "https://example.com/feed.xml"}]}},
+            json={"config": {
+                "feeds": [{"url": "https://example.com/feed.xml?key=rss-fake-secret"}],
+            }},
         )
         assert resp.status_code == 200, resp.text
-        assert resp.json()["connected"] is True
+        assert resp.json()["status"] == "pending_approval"
+        assert resp.json()["connected"] is False
+        assert not path.exists()
+        approval_url = "/v1/security/approvals"
+        approval_id = resp.json()["approval_id"]
+        decision = f"{approval_url}/{approval_id}/approve"
+        assert app.post(decision).status_code == 403
+        pending = app.get(approval_url, headers=headers)
+        assert pending.json()["actions"][0]["target"] == "https://example.com"
+        assert "rss-fake-secret" not in pending.text
+        done = app.post(decision, headers=headers)
+        assert done.status_code == 200
+        assert done.json()["tool"] == "rss_register"
+        assert app.post(decision, headers=headers).status_code == 409
         assert json.loads(path.read_text())["feeds"] == [
-            {"name": "example.com", "url": "https://example.com/feed.xml"}
+            {"name": "example.com", "url": "https://example.com/feed.xml?key=rss-fake-secret"}
         ]
-    finally:
-        _instances.pop("news_rss", None)
+        manual = app.post("/v1/connectors/news_rss/sync").json()
+        assert manual["status"] == "pending_approval"
+        deny = f"{approval_url}/{manual['approval_id']}/deny"
+        assert app.post(deny, headers=headers).status_code == 200
+        assert app.get("/v1/connectors/news_rss/sync").json()["state"] == "idle"
+    assert b"rss-fake-secret" not in (tmp_path / "audit.db").read_bytes()
+
+
+def _trusted_rss_app(tmp_path, hosts, *, granted_hosts=None, scheduler=False):
+    from unittest.mock import MagicMock
+
+    from fastapi.testclient import TestClient
+
+    from openjarvis.connectors.news_rss import NewsRSSConnector
+    from openjarvis.core.config import JarvisConfig
+    from openjarvis.core.registry import ConnectorRegistry
+    from openjarvis.security.capabilities import CapabilityPolicy
+    from openjarvis.server.app import create_app
+
+    path = tmp_path / "news_rss.json"
+
+    class IsolatedRSS(NewsRSSConnector):
+        def __init__(self, **kwargs):
+            super().__init__(config_path=str(path), **kwargs)
+
+    ConnectorRegistry.register_value("news_rss", IsolatedRSS)
+    config = JarvisConfig()
+    config.security.audit_log_path = str(tmp_path / "audit.db")
+    config.security.network_allowlist = hosts
+    policy = CapabilityPolicy(default_deny=True)
+    for host in hosts if granted_hosts is None else granted_hosts:
+        policy.grant("desktop", "web:read", host)
+        if scheduler:
+            policy.grant("rss:scheduler", "web:read", host)
+    engine = MagicMock(engine_id="ollama", is_cloud=False)
+    application = create_app(
+        engine, "qwen3.5:9b", config=config, capability_policy=policy,
+    )
+    session = application.state.approval_ui_sessions.issue_for_desktop("desktop")
+    return TestClient(application), path, {
+        "x-approval-session": session.id,
+        "x-approval-token": session.token,
+        "x-approval-csrf": session.csrf_token,
+    }
+
+
+def test_approved_rss_schedule_runs_managed_sync(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    from httpx import Request, Response
+
+    from openjarvis.connectors.scheduler import SyncScheduler
+
+    uri = "https://feeds.example/rss?edition=approved"
+    app, _, headers = _trusted_rss_app(tmp_path, ["feeds.example"], scheduler=True)
+    resolve = MagicMock(return_value=[(None, None, None, "", ("93.184.216.34", 443))])
+    fetch = MagicMock(return_value=Response(
+        200, request=Request("GET", uri),
+        text=(
+            "<rss><channel><item><title>Approved RSS item</title>"
+            "<description>Public example feed body.</description>"
+            "</item></channel></rss>"
+        ),
+    ))
+    monkeypatch.setattr("socket.getaddrinfo", resolve)
+    monkeypatch.setattr("openjarvis.connectors.news_rss._request_feed", fetch)
+    with app, patch.object(SyncScheduler, "start", autospec=True) as start:
+        connect = app.post("/v1/connectors/news_rss/connect", json={"config": {
+            "feeds": [{"url": uri}], "scheduled": True,
+        }})
+        approval_id = connect.json()["approval_id"]
+        start.assert_not_called()
+        resolve.assert_not_called()
+        confirmation = f"/v1/security/approvals/{approval_id}/approve"
+        assert app.post(confirmation, headers=headers).json()["tool"] == (
+            "rss_register_scheduled"
+        )
+        fetch.assert_not_called()
+        start.assert_called_once()
+        scheduler = start.call_args.args[0]
+        assert scheduler.run_once() == {"news_rss": "started"}
+
+        def wait_for_sync():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                status = app.get("/v1/connectors/news_rss/sync").json()
+                if status["state"] != "syncing":
+                    assert status["state"] != "error", status
+                    return status
+                time.sleep(0.05)
+            pytest.fail("RSS sync did not finish")
+
+        assert wait_for_sync()["items_synced"] == 1
+        fetch.assert_called_once()
+        assert fetch.call_args.args[0] == uri
+
+        manual = app.post("/v1/connectors/news_rss/sync").json()
+        fetch.assert_called_once()
+        approval = f"/v1/security/approvals/{manual['approval_id']}/approve"
+        result = app.post(approval, headers=headers)
+        assert result.json()["status"] == "approved"
+        wait_for_sync()
+        assert fetch.call_count == 2
+        assert fetch.call_args.args[0] == uri
+
+
+@pytest.mark.parametrize("grant", [True, False])
+def test_app_configured_rss_allowlist_and_capability_stop_setup(
+    tmp_path, monkeypatch, grant,
+):
+    from unittest.mock import MagicMock
+
+    app, path, headers = _trusted_rss_app(
+        tmp_path, ["allowed.example"],
+        granted_hosts=["outside.example"] if grant else [],
+    )
+    resolve = MagicMock(side_effect=AssertionError("deny before DNS"))
+    monkeypatch.setattr("socket.getaddrinfo", resolve)
+
+    with app:
+        response = app.post(
+            "/v1/connectors/news_rss/connect",
+            json={"config": {"feeds": [{"url": "https://outside.example/feed.xml"}]}},
+        )
+        assert response.json()["status"] == "pending_approval"
+        request_id = response.json()["approval_id"]
+        decision = app.post(
+            f"/v1/security/approvals/{request_id}/approve", headers=headers,
+        )
+        assert decision.status_code == 409
+        assert not path.exists()
+        resolve.assert_not_called()
+        events = app.app.state.audit_logger.query(
+            event_type="outbound_network_decision"
+        )
+        assert len(events) == 1
+        assert events[0].action_taken == "denied"
+        assert json.loads(events[0].content_preview) == {
+            "source": "news_rss.configure",
+            "capability": "web:read",
+            "reason": "host_not_allowlisted" if grant else "web_read_denied",
+        }
 
 
 def test_gmail_quota_exhaustion_is_reported_as_rate_limited(app, monkeypatch):

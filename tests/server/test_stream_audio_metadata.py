@@ -77,6 +77,25 @@ def _collect(monkeypatch, response: ChatCompletionResponse) -> list[dict]:
     return asyncio.run(run())
 
 
+def _raw_stream(monkeypatch, response: ChatCompletionResponse) -> str:
+    """Collect raw SSE text so named, non-completion events are testable."""
+    monkeypatch.setattr(
+        "openjarvis.server.routes._handle_agent",
+        lambda *a, **k: response,
+    )
+    req = ChatCompletionRequest(
+        model="test-model",
+        messages=[ChatMessage(role="user", content="hi")],
+        stream=True,
+    )
+
+    async def run() -> str:
+        streaming = await _handle_agent_stream(object(), "test-model", req)
+        return "".join([raw async for raw in streaming.body_iterator])
+
+    return asyncio.run(run())
+
+
 class TestStreamedAudioMetadata:
     def test_audio_is_forwarded_when_the_run_produced_it(self, monkeypatch):
         payloads = _collect(monkeypatch, _response(AudioMeta(url="/api/digest/audio")))
@@ -109,3 +128,14 @@ class TestStreamedAudioMetadata:
         )
         assert content == "hello"
         assert any("usage" in p for p in payloads)
+
+    def test_server_execution_status_is_a_separate_named_event(self, monkeypatch):
+        response = _response(None)
+        response.choices[0].message.execution = {"state": "pending_approval"}
+
+        raw = _raw_stream(monkeypatch, response)
+
+        assert "event: execution_status" in raw
+        assert '"state": "pending_approval"' in raw
+        # It must not masquerade as a model completion delta.
+        assert '"execution"' not in raw

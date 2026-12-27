@@ -26,7 +26,11 @@ from openjarvis.intelligence import (
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search"})
+# ``file_write`` remains protected by capability policy and one-shot user
+# approval.  Advertising it to the desktop's tool-capable default agent lets a
+# real file request reach that boundary instead of being answered as ordinary
+# chat.  It does not grant filesystem access by itself.
+_DEFAULT_TOOLS = frozenset({"think", "calculator", "web_search", "file_write"})
 
 
 def _resolve_server_cors_origins(configured: object) -> list[str]:
@@ -204,6 +208,12 @@ def _resolve_server_model(
     default=None,
     help="Agent for chat requests (simple, orchestrator, react, openhands).",
 )
+@click.option(
+    "--desktop-bootstrap-pipe",
+    default=None,
+    hidden=True,
+    help="Internal Tauri trusted-session bootstrap pipe (not for shell use).",
+)
 @click.pass_context
 def serve(
     ctx: click.Context,
@@ -212,10 +222,28 @@ def serve(
     engine_key: str | None,
     model_name: str | None,
     agent_name: str | None,
+    desktop_bootstrap_pipe: str | None,
 ) -> None:
     """Start the OpenAI-compatible API server."""
-    print_banner(quiet=(ctx.obj or {}).get("quiet", False))
     console = Console(stderr=True)
+    desktop_bootstrap_stream = None
+    desktop_session_renewal = False
+    if desktop_bootstrap_pipe:
+        try:
+            from openjarvis.security.desktop_bootstrap import (
+                BootstrapError,
+                open_bootstrap_connection,
+            )
+
+            desktop_bootstrap_stream, desktop_session_renewal = (
+                open_bootstrap_connection(desktop_bootstrap_pipe, allow_renewal=True)
+            )
+        except (BootstrapError, OSError) as exc:
+            # Chat must remain available when the desktop approval bridge is
+            # absent, but no trusted UI session is issued (fail closed).
+            logger.warning("Desktop approval bootstrap refused: %s", exc)
+
+    print_banner(quiet=(ctx.obj or {}).get("quiet", False))
 
     # Check for server dependencies
     try:
@@ -280,6 +308,46 @@ def serve(
 
     sec = setup_security(config, engine, bus)
     engine = sec.engine
+
+    if desktop_bootstrap_stream is not None:
+        session = None
+        try:
+            from openjarvis.security.desktop_bootstrap import (
+                send_trusted_session,
+                start_session_renewal,
+            )
+
+            if os.environ.get("OPENJARVIS_DESKTOP_PROFILE") == "test":
+                test_ttl = os.environ.get("OPENJARVIS_DESKTOP_TEST_APPROVAL_TTL")
+                if test_ttl is not None:
+                    from openjarvis.security.personal import TrustedUISessionManager
+
+                    ttl = int(test_ttl)
+                    if not 5 <= ttl <= 60:
+                        raise ValueError(
+                            "Desktop test approval TTL must be 5 to 60 seconds"
+                        )
+                    sec.ui_sessions = TrustedUISessionManager(ttl_seconds=ttl)
+
+            session = sec.ui_sessions.issue_for_desktop("desktop")
+            send_trusted_session(
+                desktop_bootstrap_stream,
+                session_id=session.id,
+                token=session.token,
+                csrf=session.csrf_token,
+            )
+            if desktop_session_renewal:
+                start_session_renewal(
+                    desktop_bootstrap_stream, sec.ui_sessions, session
+                )
+                desktop_bootstrap_stream = None  # the renewal thread owns it
+        except (AttributeError, OSError, RuntimeError, ValueError) as exc:
+            if session is not None:
+                sec.ui_sessions.revoke(session.id)
+            logger.warning("Desktop approval session was not issued: %s", exc)
+        finally:
+            if desktop_bootstrap_stream is not None:
+                desktop_bootstrap_stream.close()
 
     # If cloud API keys are set, prepare a cloud engine. We build the
     # MultiEngine after local discovery so healthy local fallbacks such as
@@ -409,7 +477,11 @@ def serve(
         from openjarvis.mcp.loader import load_mcp_tools_from_config
 
         managed_mcp_tools, mcp_clients = load_mcp_tools_from_config(
-            config.tools.mcp, config_dir=config._config_dir
+            config.tools.mcp,
+            config_dir=config._config_dir,
+            network_policy=sec.network_policy,
+            # No headless server path can silently authorize remote MCP.
+            allow_external=False,
         )
     except Exception as exc:
         logger.warning("Managed-agent MCP tools failed to load: %s", exc)
@@ -669,6 +741,8 @@ def serve(
                     capability_policy=sec.capability_policy,
                     agent_id=agent_key or "scheduler",
                     rate_limiter=sec.rate_limiter,
+                    approval_manager=sec.approvals,
+                    emergency_stop=sec.emergency_stop,
                 )
                 if resolved_tools
                 else None
@@ -794,9 +868,7 @@ def serve(
         agent_scheduler=agent_scheduler,
         mcp_tools=managed_mcp_tools,
         mcp_clients=mcp_clients,
-        capability_policy=sec.capability_policy,
-        rate_limiter=sec.rate_limiter,
-        audit_logger=sec.audit_logger,
+        security_context=sec,
         api_key=api_key,
         webhook_config=webhook_config,
         cors_origins=cors_origins,

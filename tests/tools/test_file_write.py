@@ -28,7 +28,7 @@ class TestFileWriteTool:
 
     def test_write_file(self, tmp_path):
         f = tmp_path / "test.txt"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content="hello world\n")
         assert result.success is True
         assert f.read_text(encoding="utf-8") == "hello world\n"
@@ -38,14 +38,14 @@ class TestFileWriteTool:
     def test_append_mode(self, tmp_path):
         f = tmp_path / "test.txt"
         f.write_text("line1\n", encoding="utf-8")
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content="line2\n", mode="append")
         assert result.success is True
         assert f.read_text(encoding="utf-8") == "line1\nline2\n"
 
     def test_create_dirs(self, tmp_path):
         f = tmp_path / "sub" / "deep" / "test.txt"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(
             path=str(f),
             content="nested",
@@ -56,21 +56,21 @@ class TestFileWriteTool:
 
     def test_create_dirs_false_missing_parent(self, tmp_path):
         f = tmp_path / "nonexistent" / "test.txt"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content="data")
         assert result.success is False
         assert "Parent directory does not exist" in result.content
 
     def test_blocks_env_file(self, tmp_path):
         f = tmp_path / ".env"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content="SECRET=foo")
         assert result.success is False
         assert "sensitive" in result.content.lower()
 
     def test_blocks_pem_file(self, tmp_path):
         f = tmp_path / "server.pem"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(
             path=str(f),
             content="-----BEGIN CERTIFICATE-----",
@@ -80,7 +80,7 @@ class TestFileWriteTool:
 
     def test_blocks_credentials_json(self, tmp_path):
         f = tmp_path / "credentials.json"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content='{"token": "abc"}')
         assert result.success is False
         assert "sensitive" in result.content.lower()
@@ -102,7 +102,7 @@ class TestFileWriteTool:
         except OSError:
             pytest.skip("filesystem does not permit creating symlinks")
 
-        result = FileWriteTool().execute(
+        result = FileWriteTool(allowed_dirs=[str(tmp_path)]).execute(
             path=str(alias), content="SECRET=bar", mode=mode
         )
 
@@ -131,7 +131,7 @@ class TestFileWriteTool:
         f = tmp_path / "big.txt"
         # 10 MB + 1 byte exceeds the limit
         big_content = "x" * (10_485_761)
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content=big_content)
         assert result.success is False
         assert "too large" in result.content.lower()
@@ -139,7 +139,7 @@ class TestFileWriteTool:
     def test_write_creates_new_file(self, tmp_path):
         f = tmp_path / "new_file.txt"
         assert not f.exists()
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content="brand new")
         assert result.success is True
         assert f.exists()
@@ -148,14 +148,14 @@ class TestFileWriteTool:
     def test_overwrite_existing_file(self, tmp_path):
         f = tmp_path / "existing.txt"
         f.write_text("old content", encoding="utf-8")
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(path=str(f), content="new content")
         assert result.success is True
         assert f.read_text(encoding="utf-8") == "new content"
 
     def test_invalid_mode(self, tmp_path):
         f = tmp_path / "test.txt"
-        tool = FileWriteTool()
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
         result = tool.execute(
             path=str(f),
             content="data",
@@ -163,3 +163,13 @@ class TestFileWriteTool:
         )
         assert result.success is False
         assert "Invalid mode" in result.content
+
+    def test_workspace_placeholder_is_rejected_without_writing(self, tmp_path):
+        tool = FileWriteTool(allowed_dirs=[str(tmp_path)])
+        result = tool.execute(
+            path="<Workspace>\\approval-test.txt",
+            content="must not write",
+        )
+        assert not result.success
+        assert "placeholder" in result.content.lower()
+        assert not (tmp_path / "approval-test.txt").exists()

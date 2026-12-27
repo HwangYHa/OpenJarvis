@@ -177,6 +177,10 @@ def create_app(
     capability_policy=None,
     rate_limiter=None,
     audit_logger=None,
+    approval_manager=None,
+    emergency_stop=None,
+    approval_ui_sessions=None,
+    security_context=None,
     api_key: str = "",
     webhook_config: dict | None = None,
     cors_origins: list[str] | None = None,
@@ -199,6 +203,7 @@ def create_app(
         Optional JarvisConfig for other settings.
     """
     original_engine = engine
+    resolved_security = security_context
     security_enabled = config is not None and getattr(
         getattr(config, "security", None), "enabled", False
     )
@@ -207,23 +212,38 @@ def create_app(
             from openjarvis.core.events import EventBus
 
             bus = EventBus(record_history=False)
-        if any(
+        if resolved_security is None and any(
             primitive is None
-            for primitive in (capability_policy, rate_limiter, audit_logger)
+            for primitive in (
+                capability_policy,
+                rate_limiter,
+                audit_logger,
+                approval_manager,
+                emergency_stop,
+                approval_ui_sessions,
+            )
         ):
             # Programmatic factory callers must receive the same config-driven
             # enforcement as ``jarvis serve``. Explicitly injected primitives
             # remain authoritative; only missing pieces are derived.
             from openjarvis.security import setup_security
 
-            derived_security = setup_security(config, engine, bus)
-            engine = derived_security.engine
-            if capability_policy is None:
-                capability_policy = derived_security.capability_policy
-            if rate_limiter is None:
-                rate_limiter = derived_security.rate_limiter
-            if audit_logger is None:
-                audit_logger = derived_security.audit_logger
+            resolved_security = setup_security(config, engine, bus)
+            engine = resolved_security.engine
+
+    if resolved_security is not None:
+        if capability_policy is None:
+            capability_policy = resolved_security.capability_policy
+        if rate_limiter is None:
+            rate_limiter = resolved_security.rate_limiter
+        if audit_logger is None:
+            audit_logger = resolved_security.audit_logger
+        if approval_manager is None:
+            approval_manager = resolved_security.approvals
+        if emergency_stop is None:
+            emergency_stop = resolved_security.emergency_stop
+        if approval_ui_sessions is None:
+            approval_ui_sessions = resolved_security.ui_sessions
 
     # A pre-built tool-using agent is part of the factory's remote execution
     # surface too. Fill only missing executor fields so explicit per-agent
@@ -306,6 +326,34 @@ def create_app(
     app.state.capability_policy = capability_policy
     app.state.rate_limiter = rate_limiter
     app.state.audit_logger = audit_logger
+    # Keep the argument-bound manager server-side.  Routes expose request
+    # metadata only; ToolExecutor alone consumes an approved token.
+    app.state.approval_manager = approval_manager
+    app.state.emergency_stop = emergency_stop
+    app.state.approval_ui_sessions = approval_ui_sessions
+    # Continuations are registered only by a policy-gated ToolExecutor.  The
+    # approval HTTP API can resume these opaque server-side calls but cannot
+    # accept arbitrary tool names or arguments from a browser.
+    from openjarvis.security.personal import ApprovalExecutionRegistry
+
+    app.state.approval_execution_registry = ApprovalExecutionRegistry()
+    if emergency_stop is not None and approval_manager is not None:
+        emergency_stop.on_stop(approval_manager.revoke_all)
+        emergency_stop.on_stop(app.state.approval_execution_registry.discard_all)
+    # The primary desktop chat agent is created before the FastAPI app, while
+    # the continuation registry is app-owned.  Complete that wiring here so
+    # the normal /v1/chat/completions path has the exact same approval boundary
+    # as managed-agent SSE.  A browser still cannot register a continuation.
+    agent_executor = getattr(agent, "_executor", None)
+    if agent_executor is not None:
+        agent_executor._approval_manager = app.state.approval_manager
+        agent_executor._emergency_stop = app.state.emergency_stop
+        agent_executor._audit_logger = app.state.audit_logger
+        agent_executor._approval_requested_callback = (
+            lambda approval, call: app.state.approval_execution_registry.register(
+                approval.id, agent_executor, call, expires_at=approval.expires_at
+            )
+        )
     app.state.mcp_tools = list(mcp_tools or [])
     app.state._mcp_discovery_lock = threading.Lock()
     app.state._mcp_clients_lock = threading.Lock()
@@ -475,9 +523,25 @@ def create_app(
                     pass
 
     app.include_router(router)
+    from openjarvis.server.security_approval_routes import (
+        router as security_approval_router,
+    )
+
+    app.include_router(security_approval_router)
     app.include_router(dashboard_router)
     app.include_router(comparison_router)
-    app.include_router(create_connectors_router())
+    network_policy = getattr(resolved_security, "network_policy", None)
+    if network_policy is None and security_enabled:
+        from openjarvis.security.personal import OutboundNetworkPolicy
+
+        network_policy = OutboundNetworkPolicy.from_config(
+            config.security, audit_logger=audit_logger,
+        )
+    app.include_router(create_connectors_router(
+        network_policy=network_policy,
+        capability_policy=capability_policy,
+        emergency_stop=emergency_stop,
+    ))
     app.include_router(create_digest_router())
     app.include_router(upload_router)
     app.include_router(research_router)

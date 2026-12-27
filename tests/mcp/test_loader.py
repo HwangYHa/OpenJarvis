@@ -99,6 +99,8 @@ class TestLoaderTokenPlumbing:
         _mock_mcp_stack["http"].assert_called_once_with(
             url="http://homeassistant.local:8123/mcp",
             token="ha-llat-secret",
+            network_policy=None,
+            allow_external=False,
         )
 
     def test_no_token_passes_none(self, _mock_mcp_stack):
@@ -113,6 +115,27 @@ class TestLoaderTokenPlumbing:
         _mock_mcp_stack["http"].assert_called_once_with(
             url="http://localhost:9583/mcp",
             token=None,
+            network_policy=None,
+            allow_external=False,
+        )
+
+    def test_caller_network_policy_passed_to_streamable_http(self, _mock_mcp_stack):
+        from openjarvis.mcp.loader import load_mcp_tools_from_config
+        from openjarvis.security.personal import OutboundNetworkPolicy
+
+        policy = OutboundNetworkPolicy(search_allowlist=["mcp.example"])
+        endpoint = "https://mcp.example/api/mcp"
+        cfg = _make_mcp_cfg(
+            servers=[{"url": endpoint, "allow_external": True}],
+        )
+
+        load_mcp_tools_from_config(cfg, network_policy=policy, allow_external=False)
+
+        _mock_mcp_stack["http"].assert_called_once_with(
+            url=endpoint,
+            token=None,
+            network_policy=policy,
+            allow_external=False,
         )
 
     def test_stdio_server_does_not_get_token_kwarg(self, _mock_mcp_stack):
@@ -301,7 +324,10 @@ class TestLoaderServersFile:
         load_mcp_tools_from_config(cfg, config_dir=tmp_path)
 
         _mock_mcp_stack["http"].assert_called_once_with(
-            url="https://ha.example/api/mcp", token="t"
+            url="https://ha.example/api/mcp",
+            token="t",
+            network_policy=None,
+            allow_external=False,
         )
 
     def test_absolute_file_path(self, _mock_mcp_stack, tmp_path):

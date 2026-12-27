@@ -13,7 +13,7 @@ const apiTarget = process.env.OPENJARVIS_VITE_PROXY_TARGET
   || process.env.VITE_API_URL
   || 'http://localhost:8000';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   resolve: {
     alias: {
       '@': path.resolve(import.meta.dirname, './src'),
@@ -23,6 +23,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      disable: mode === 'tauri',
       registerType: 'autoUpdate',
       manifest: {
         name: 'OpenJarvis',
@@ -79,4 +80,4 @@ export default defineConfig({
       '/api': apiTarget,
     },
   },
-});
+}));

@@ -249,6 +249,9 @@ class TestGetEngine:
             is_cloud = True
 
         cfg = JarvisConfig()
+        # This test exercises the legacy opt-out profile. Personal JARVIS
+        # local-only mode intentionally forbids a local-to-cloud fallback.
+        cfg.security.local_only = False
         cfg.engine.default = "bad-local"
 
         def _make(k, c):  # noqa: ANN001
@@ -280,6 +283,7 @@ class TestGetEngine:
                 return model == "servable"
 
         cfg = JarvisConfig()
+        cfg.security.local_only = False
         cfg.engine.default = "picky"
 
         def _make(k, c):  # noqa: ANN001
@@ -374,6 +378,7 @@ class TestMiningSidecarEngineHandoff:
         monkeypatch.setattr(mining_const, "SIDECAR_PATH", written_sidecar)
 
         cfg = JarvisConfig()
+        cfg.security.local_only = False
         with mock.patch(
             "openjarvis.engine._discovery._make_engine",
             side_effect=lambda k, c: _FakeEngine(healthy=True),

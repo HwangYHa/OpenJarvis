@@ -271,11 +271,15 @@ class StreamableHTTPTransport(MCPTransport):
         token: Optional[str] = None,
         connect_timeout: float = 10.0,
         request_timeout: float = 60.0,
+        network_policy: Any = None,
+        allow_external: bool = False,
     ) -> None:
         import httpx
 
         self._url = url
         self._token = token
+        self._network_policy = network_policy
+        self._allow_external = allow_external
         self._session_id: Optional[str] = None
         self._client = httpx.Client(
             timeout=httpx.Timeout(
@@ -284,6 +288,7 @@ class StreamableHTTPTransport(MCPTransport):
                 write=request_timeout,
                 pool=connect_timeout,
             ),
+            trust_env=False,
         )
 
     def _safe_url(self) -> str:
@@ -319,6 +324,12 @@ class StreamableHTTPTransport(MCPTransport):
 
         headers = self._build_headers()
         try:
+            if self._network_policy is not None:
+                self._network_policy.validate(
+                    self._url,
+                    capability="mcp:connect",
+                    allow_external=self._allow_external,
+                )
             response = self._client.post(
                 self._url,
                 json=request.to_dict(),

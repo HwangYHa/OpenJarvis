@@ -4,10 +4,221 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::sync::Mutex;
+
+#[cfg(target_os = "windows")]
+mod desktop_bootstrap;
 
 const OLLAMA_PORT: u16 = 11434;
 const JARVIS_PORT: u16 = 8000;
+
+/// Resolved desktop boot boundary. Production keeps the historical defaults;
+/// a test profile is opt-in and never falls back to production paths on error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DesktopBootConfig {
+    host: String,
+    port: u16,
+    config_root: Option<std::path::PathBuf>,
+    data_root: Option<std::path::PathBuf>,
+    workspace_root: Option<std::path::PathBuf>,
+    log_root: Option<std::path::PathBuf>,
+    is_test: bool,
+}
+
+fn is_link_or_reparse_point(path: &std::path::Path) -> Result<bool, String> {
+    let metadata = path.symlink_metadata().map_err(|error| error.to_string())?;
+    if metadata.file_type().is_symlink() {
+        return Ok(true);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        return Ok(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0);
+    }
+    #[cfg(not(target_os = "windows"))]
+    Ok(false)
+}
+
+impl DesktopBootConfig {
+    fn production() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: JARVIS_PORT,
+            config_root: None,
+            data_root: None,
+            workspace_root: None,
+            log_root: None,
+            is_test: false,
+        }
+    }
+
+    fn production_from_env() -> Result<Self, String> {
+        let mut config = Self::production();
+        if let Ok(raw_port) = std::env::var("OPENJARVIS_DESKTOP_BACKEND_PORT") {
+            let port = raw_port
+                .parse::<u16>()
+                .map_err(|_| "desktop backend port must be a valid u16")?;
+            if port == 0 {
+                return Err("desktop backend port must be non-zero".into());
+            }
+            config.port = port;
+        }
+        Ok(config)
+    }
+
+    fn from_env() -> Result<Self, String> {
+        let profile = std::env::var("OPENJARVIS_DESKTOP_PROFILE").unwrap_or_default();
+        if profile.is_empty() {
+            return Self::production_from_env();
+        }
+        if profile != "test" {
+            return Err("OPENJARVIS_DESKTOP_PROFILE must be exactly 'test'".into());
+        }
+        let root_text = std::env::var("OPENJARVIS_DESKTOP_TEST_ROOT")
+            .map_err(|_| "test profile requires OPENJARVIS_DESKTOP_TEST_ROOT")?;
+        let port_text = std::env::var("OPENJARVIS_DESKTOP_BACKEND_PORT")
+            .map_err(|_| "test profile requires OPENJARVIS_DESKTOP_BACKEND_PORT")?;
+        let allowed = std::path::Path::new(r"J:\Tests\DesktopLifecycle")
+            .canonicalize()
+            .map_err(|_| "desktop lifecycle base root is unavailable")?;
+        Self::test_profile(&root_text, &port_text, &allowed)
+    }
+
+    fn test_profile(
+        root_text: &str,
+        port_text: &str,
+        allowed: &std::path::Path,
+    ) -> Result<Self, String> {
+        // Reject UNC before canonicalization: a network share must never become
+        // a desktop test data root, even when it happens to resolve locally.
+        if root_text.starts_with(r"\\") || root_text.starts_with("//") {
+            return Err("desktop test root must not be a UNC path".into());
+        }
+        let input_root = std::path::PathBuf::from(root_text);
+        if is_link_or_reparse_point(&input_root)? {
+            return Err("desktop test root must not be a symbolic link or junction".into());
+        }
+        let root = input_root
+            .canonicalize()
+            .map_err(|_| "desktop test root must already exist")?;
+        if !root.starts_with(&allowed) || root == allowed {
+            return Err(
+                "desktop test root must be a non-link child of J:\\Tests\\DesktopLifecycle".into(),
+            );
+        }
+        let port = port_text
+            .parse::<u16>()
+            .map_err(|_| "desktop backend port must be a valid u16")?;
+        if port == 0 || port == JARVIS_PORT {
+            return Err("test backend port must be non-zero and not 8000".into());
+        }
+        Ok(Self {
+            host: "127.0.0.1".into(),
+            port,
+            config_root: Some(root.join("Config")),
+            data_root: Some(root.join("Data")),
+            workspace_root: Some(root.join("Workspace")),
+            log_root: Some(root.join("Logs")),
+            is_test: true,
+        })
+    }
+}
+
+/// Environment passed only to a desktop-owned Python child.  The desktop
+/// process itself deliberately keeps its production environment unchanged.
+fn desktop_child_environment(
+    boot: &DesktopBootConfig,
+) -> Result<Vec<(&'static str, std::path::PathBuf)>, String> {
+    if !boot.is_test {
+        return Ok(Vec::new());
+    }
+    let config_root = boot
+        .config_root
+        .as_ref()
+        .ok_or("test boot configuration has no config root")?;
+    let data_root = boot
+        .data_root
+        .as_ref()
+        .ok_or("test boot configuration has no data root")?;
+    let workspace_root = boot
+        .workspace_root
+        .as_ref()
+        .ok_or("test boot configuration has no workspace root")?;
+    let log_root = boot
+        .log_root
+        .as_ref()
+        .ok_or("test boot configuration has no log root")?;
+    for path in [config_root, data_root, workspace_root, log_root] {
+        std::fs::create_dir_all(path)
+            .map_err(|error| format!("could not create desktop test directory: {error}"))?;
+    }
+    Ok(vec![
+        ("OPENJARVIS_HOME", config_root.clone()),
+        ("OPENJARVIS_CONFIG", config_root.join("config.toml")),
+        ("OPENJARVIS_DESKTOP_DATA_ROOT", data_root.clone()),
+        ("OPENJARVIS_WORKSPACE", workspace_root.clone()),
+        ("OPENJARVIS_LOG_ROOT", log_root.clone()),
+    ])
+}
+
+/// Test-only harness evidence. It intentionally records only whether a trusted
+/// session was issued; proof bytes, session IDs, CSRF values, and tokens never
+/// leave Rust memory.
+fn record_test_bootstrap_status(boot: &DesktopBootConfig, issued: bool, launcher_pid: Option<u32>) {
+    if !boot.is_test {
+        return;
+    }
+    let Some(root) = boot
+        .config_root
+        .as_ref()
+        .and_then(|config_root| config_root.parent())
+    else {
+        return;
+    };
+    let results = root.join("Results");
+    if std::fs::create_dir_all(&results).is_err() {
+        return;
+    }
+    let recorded_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    let payload = serde_json::json!({
+        "bootstrap_authenticated": issued,
+        "desktop_pid": std::process::id(),
+        "backend_launcher_pid": launcher_pid,
+        "recorded_at_unix_ms": recorded_at_ms,
+    });
+    let _ = std::fs::write(
+        results.join("bootstrap-status.json"),
+        payload.to_string() + "\n",
+    );
+}
+
+/// Non-secret test-only lifecycle state for diagnosing isolated harness
+/// startup. Production never writes this file.
+fn record_test_boot_stage(boot: &DesktopBootConfig, stage: &str) {
+    if !boot.is_test {
+        return;
+    }
+    let Some(root) = boot
+        .config_root
+        .as_ref()
+        .and_then(|config_root| config_root.parent())
+    else {
+        return;
+    };
+    let results = root.join("Results");
+    if std::fs::create_dir_all(&results).is_err() {
+        return;
+    }
+    let _ = std::fs::write(
+        results.join("boot-status.json"),
+        serde_json::json!({ "stage": stage }).to_string() + "\n",
+    );
+}
 #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 const DESKTOP_UV_SYNC_COMMAND: &str =
     "uv sync --extra desktop --extra inference-cloud --extra inference-google --group desktop-native --inexact";
@@ -427,11 +638,24 @@ type StderrTail = Arc<Mutex<Vec<u8>>>;
 
 const STDERR_TAIL_LIMIT: usize = 16 * 1024;
 
+#[cfg(target_os = "windows")]
+struct DesktopApprovalConnection {
+    base_url: String,
+    session: desktop_bootstrap::TrustedUiSession,
+    renewal: Option<desktop_bootstrap::ApprovalSessionChannel>,
+    fault: Option<&'static str>,
+}
+
+#[cfg(target_os = "windows")]
+type SharedDesktopApproval = Arc<Mutex<DesktopApprovalConnection>>;
+
 struct BackendManager {
     ollama: Option<ChildHandle>,
     jarvis: Option<ChildHandle>,
     jarvis_stderr_tail: StderrTail,
     boot_task: Option<tauri::async_runtime::JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    trusted_approval: Option<SharedDesktopApproval>,
 }
 
 impl Default for BackendManager {
@@ -441,6 +665,8 @@ impl Default for BackendManager {
             jarvis: None,
             jarvis_stderr_tail: Arc::new(Mutex::new(Vec::new())),
             boot_task: None,
+            #[cfg(target_os = "windows")]
+            trusted_approval: None,
         }
     }
 }
@@ -458,6 +684,10 @@ impl BackendManager {
             h.kill().await;
         }
         self.jarvis = None;
+        #[cfg(target_os = "windows")]
+        {
+            self.trusted_approval = None;
+        }
         if let Some(ref mut h) = self.ollama {
             h.kill().await;
         }
@@ -539,6 +769,7 @@ type SharedStatus = Arc<Mutex<SetupStatus>>;
 
 async fn wait_for_url(url: &str, timeout: Duration) -> bool {
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()
         .unwrap();
@@ -608,15 +839,29 @@ enum JarvisStartResult {
 ///
 /// Returns immediately after spawning the task; the task ends naturally
 /// when the child closes stderr (i.e. exits).
-fn spawn_jarvis_stderr_drainer(mut stderr: tokio::process::ChildStderr, tail: StderrTail) {
+fn spawn_jarvis_stderr_drainer(
+    mut stderr: tokio::process::ChildStderr,
+    tail: StderrTail,
+    test_log_path: Option<std::path::PathBuf>,
+) {
     use tokio::io::AsyncReadExt;
     tokio::spawn(async move {
+        use std::io::Write;
+        let mut test_log = test_log_path.and_then(|path| {
+            std::fs::File::create(path)
+                .map(std::io::BufWriter::new)
+                .ok()
+        });
         let mut buf = vec![0u8; 4096];
         loop {
             match stderr.read(&mut buf).await {
                 Ok(0) => break,  // EOF — child closed stderr
                 Err(_) => break, // pipe broke — also done
                 Ok(n) => {
+                    if let Some(log) = test_log.as_mut() {
+                        let _ = log.write_all(&buf[..n]);
+                        let _ = log.flush();
+                    }
                     let mut t = tail.lock().await;
                     t.extend_from_slice(&buf[..n]);
                     if t.len() > STDERR_TAIL_LIMIT {
@@ -779,6 +1024,7 @@ fn should_persist_resolved_model(cfg: &InferenceConfig) -> bool {
 async fn ollama_model_names() -> Vec<String> {
     let url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
@@ -793,6 +1039,7 @@ async fn ollama_model_names() -> Vec<String> {
 async fn pull_model(model: &str) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{}/api/pull", OLLAMA_PORT);
     let client = reqwest::Client::builder()
+        .no_proxy()
         .timeout(Duration::from_secs(600))
         .build()
         .map_err(|e| e.to_string())?;
@@ -1018,11 +1265,11 @@ async fn verify_openjarvis_rust_extension(
     }
 }
 
-fn port_owner_hint() -> String {
+fn port_owner_hint(port: u16) -> String {
     if cfg!(target_os = "windows") {
-        format!("netstat -ano | findstr :{}", JARVIS_PORT)
+        format!("netstat -ano | findstr :{}", port)
     } else {
-        format!("lsof -i :{}", JARVIS_PORT)
+        format!("lsof -i :{}", port)
     }
 }
 
@@ -1032,17 +1279,17 @@ fn format_port_unavailable(port: u16, reason: &str) -> String {
          change the OpenJarvis port, then relaunch.\n\nTo identify it:\n  {}",
         port,
         reason,
-        port_owner_hint(),
+        port_owner_hint(port),
     )
 }
 
-fn check_jarvis_port_available() -> Result<(), String> {
-    match std::net::TcpListener::bind(("127.0.0.1", JARVIS_PORT)) {
+fn check_jarvis_port_available(port: u16) -> Result<(), String> {
+    match std::net::TcpListener::bind(("127.0.0.1", port)) {
         Ok(listener) => {
             drop(listener);
             Ok(())
         }
-        Err(err) => Err(format_port_unavailable(JARVIS_PORT, &err.to_string())),
+        Err(err) => Err(format_port_unavailable(port, &err.to_string())),
     }
 }
 
@@ -1051,13 +1298,23 @@ fn check_jarvis_port_available() -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
+    let boot_config = match DesktopBootConfig::from_env() {
+        Ok(value) => value,
+        Err(error) => {
+            status.lock().await.error = Some(error);
+            return;
+        }
+    };
+    record_test_boot_stage(&boot_config, "boot_config_resolved");
     // Never infer consent from a missing or malformed config. A fresh desktop
     // install must persist an explicit source choice before this function can
     // launch Ollama, contact a custom endpoint, or download a model.
     let Some(mut cfg) = read_configured_inference_config() else {
+        record_test_boot_stage(&boot_config, "inference_config_missing_or_invalid");
         *status.lock().await = SetupStatus::default();
         return;
     };
+    record_test_boot_stage(&boot_config, "inference_config_loaded");
     let mut pending_rollback = PendingInferenceRollback::new(&cfg);
     let plan = boot_plan(&cfg, total_ram_gb());
     {
@@ -1083,8 +1340,16 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             s.detail = "Starting inference engine...".into();
         }
 
-        // Try the bundled sidecar first, fall back to system ollama
-        let ollama_child = {
+        let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
+        // Reuse an already-ready loopback Ollama. Starting a second `ollama
+        // serve` merely races the user's daemon for port 11434 and is
+        // especially harmful to an isolated lifecycle test.
+        let ollama_child = if wait_for_url(&ollama_url, Duration::from_secs(2)).await {
+            None
+        } else if boot_config.is_test {
+            status.lock().await.error = Some("The lifecycle test requires existing Ollama.".into());
+            return;
+        } else {
             let ollama_bin = resolve_bin("ollama");
             let mut sidecar_cmd = tokio::process::Command::new(&ollama_bin);
             sidecar_cmd
@@ -1104,7 +1369,6 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             backend.lock().await.ollama = Some(ChildHandle { child });
         }
 
-        let ollama_url = format!("http://127.0.0.1:{}/api/tags", OLLAMA_PORT);
         if !wait_for_url(&ollama_url, Duration::from_secs(30)).await {
             let mut s = status.lock().await;
             s.error = Some("Could not start Ollama. Install it from https://ollama.com".into());
@@ -1134,6 +1398,10 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             startup_installed_model(&model, &installed_models)
         {
             installed
+        } else if boot_config.is_test {
+            status.lock().await.error =
+                Some("The lifecycle test requires an installed model.".into());
+            return;
         } else {
             {
                 let mut s = status.lock().await;
@@ -1247,13 +1515,20 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         s.detail = "Starting API server...".into();
     }
 
-    let uv_bin = resolve_bin("uv");
+    // Test profile uses the already validated .venv CLI directly. Do not even
+    // resolve uv here: USERPROFILE is intentionally isolated and may not
+    // contain the operator's uv installation.
+    let uv_bin = if boot_config.is_test {
+        String::new()
+    } else {
+        resolve_bin("uv")
+    };
 
     // Verify uv is actually installed. Concrete per-OS instructions —
     // the generic "install it from astral.sh" was the #1 source of
     // confusion on the Discord support thread; users couldn't tell whether
     // to use winget, scoop, pip, or the official installer.
-    if !std::path::Path::new(&uv_bin).exists() && uv_bin == "uv" {
+    if !boot_config.is_test && !std::path::Path::new(&uv_bin).exists() && uv_bin == "uv" {
         let mut s = status.lock().await;
         #[cfg(target_os = "windows")]
         let msg = "Could not find 'uv' (Python package manager). \
@@ -1396,7 +1671,10 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             .build()
             .unwrap();
         match client
-            .get(format!("http://127.0.0.1:{}/health", JARVIS_PORT))
+            .get(format!(
+                "http://{}:{}/health",
+                boot_config.host, boot_config.port
+            ))
             .send()
             .await
         {
@@ -1407,7 +1685,10 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                 // snapshot. Small sleep between to give the server room.
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let confirm = client
-                    .get(format!("http://127.0.0.1:{}/health", JARVIS_PORT))
+                    .get(format!(
+                        "http://{}:{}/health",
+                        boot_config.host, boot_config.port
+                    ))
                     .send()
                     .await
                     .map(|r| r.status().is_success())
@@ -1427,7 +1708,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                             let mut s = status.lock().await;
                             s.error = Some(format!(
                                 "An API server is already running on port {}, but OpenJarvis cannot securely apply your new inference API key to a server it did not start. Stop that server, then try setup again.",
-                                JARVIS_PORT,
+                                boot_config.port,
                             ));
                             return;
                         }
@@ -1452,8 +1733,10 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     }
                     let mut s = status.lock().await;
                     s.phase = "ready".into();
-                    s.detail =
-                        format!("Connected to existing API server on port {}.", JARVIS_PORT,);
+                    s.detail = format!(
+                        "Connected to existing API server on port {}.",
+                        boot_config.port,
+                    );
                     s.server_ready = true;
                     s.model_ready = true;
                     s.ollama_ready = true;
@@ -1467,7 +1750,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                      inference engine isn't ready (HTTP 503). If this is your \
                      `jarvis serve`, wait for it to finish loading and relaunch. \
                      Otherwise, stop that service or change the port.",
-                    JARVIS_PORT,
+                    boot_config.port,
                 ));
                 return;
             }
@@ -1480,9 +1763,9 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                     "Port {} is already in use by another service (it answered \
                      /health with HTTP {}). Stop that service or change the \
                      OpenJarvis port, then relaunch.\n\nTo identify it:\n  {}",
-                    JARVIS_PORT,
+                    boot_config.port,
                     resp.status(),
-                    port_owner_hint(),
+                    port_owner_hint(boot_config.port),
                 ));
                 return;
             }
@@ -1492,7 +1775,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         }
     }
 
-    if let Err(err) = check_jarvis_port_available() {
+    if let Err(err) = check_jarvis_port_available(boot_config.port) {
         let mut s = status.lock().await;
         s.error = Some(err);
         return;
@@ -1500,85 +1783,103 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 
     let root = project_root.as_ref().unwrap();
 
-    let cargo_bin = resolve_bin("cargo");
-    if !std::path::Path::new(&cargo_bin).exists() && cargo_bin == "cargo" {
-        let mut s = status.lock().await;
-        s.error = Some(format_missing_rust_toolchain());
-        return;
-    }
-
-    // Install dependencies automatically (handles fresh clones).
-    //
-    // Previously we ran `uv sync` with both stdout AND stderr piped to
-    // /dev/null and discarded the exit code (`let _ = …`). When `uv sync`
-    // failed — Windows path issues, network problems, lockfile conflicts —
-    // the user saw no error, the boot continued, `uv run jarvis serve`
-    // then ran in an under-provisioned venv, and the user waited the full
-    // 600s health-check window before getting "Jarvis server did not
-    // become healthy in time" with no actionable detail (issue #331).
-    //
-    // Now: capture stderr, check the exit status, surface a useful error
-    // to the user BEFORE the long server-start wait. The status detail
-    // message also indicates this can take a couple of minutes on first
-    // boot so users don't restart the app thinking it's stuck.
-    {
-        let mut s = status.lock().await;
-        s.detail = "Installing dependencies (uv sync — may take 1-2 min on first boot)...".into();
-    }
-    let mut sync_cmd = tokio::process::Command::new(&uv_bin);
-    sync_cmd
-        .args([
-            "sync",
-            "--extra",
-            "desktop",
-            "--extra",
-            "inference-cloud",
-            "--extra",
-            "inference-google",
-            // openjarvis_rust lives in a uv dependency group (not the published
-            // `desktop` extra) so pip installs from PyPI don't require it (#584).
-            "--group",
-            "desktop-native",
-            // Install what is missing while retaining unrelated packages.
-            // Optional features are opt-in installs on top of
-            // this set: spoken replies need `uv sync --inexact --extra voice`,
-            // and Kokoro downloads its spaCy English model at first use. An
-            // exact sync would uninstall both on every app launch, so voice
-            // output would silently disappear again after each restart.
-            "--inexact",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .current_dir(root);
-    // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
-    prepare_subprocess_for_appimage(&mut sync_cmd);
-    prepare_backend_python(&mut sync_cmd);
-    add_cargo_bin_to_path(&mut sync_cmd);
-    sync_cmd.kill_on_drop(true);
-    let sync_output = sync_cmd.output().await;
-    match sync_output {
-        Ok(out) if !out.status.success() => {
-            let stderr = String::from_utf8_lossy(&out.stderr);
+    let test_jarvis = if boot_config.is_test {
+        record_test_boot_stage(&boot_config, "runtime_validation_started");
+        let python = root.join(".venv").join("Scripts").join("python.exe");
+        let jarvis = root.join(".venv").join("Scripts").join("jarvis.exe");
+        if !python.is_file() || !jarvis.is_file() {
             let mut s = status.lock().await;
-            s.error = Some(format_uv_sync_failure(root, out.status.code(), &stderr));
+            s.error = Some("Desktop test profile requires the existing project .venv runtime; python.exe or jarvis.exe is missing.".into());
             return;
         }
-        Err(e) => {
+        record_test_boot_stage(&boot_config, "runtime_validation_completed");
+        Some(jarvis)
+    } else {
+        None
+    };
+
+    if !boot_config.is_test {
+        let cargo_bin = resolve_bin("cargo");
+        if !std::path::Path::new(&cargo_bin).exists() && cargo_bin == "cargo" {
             let mut s = status.lock().await;
-            s.error = Some(format_uv_sync_spawn_error(root, &uv_bin, &e.to_string()));
+            s.error = Some(format_missing_rust_toolchain());
             return;
         }
-        Ok(_) => {} // success — fall through
-    }
 
-    {
-        let mut s = status.lock().await;
-        s.detail = "Verifying Rust extension (openjarvis_rust)...".into();
-    }
-    if let Err(err) = verify_openjarvis_rust_extension(root, &uv_bin).await {
-        let mut s = status.lock().await;
-        s.error = Some(err);
-        return;
+        // Install dependencies automatically (handles fresh clones).
+        //
+        // Previously we ran `uv sync` with both stdout AND stderr piped to
+        // /dev/null and discarded the exit code (`let _ = …`). When `uv sync`
+        // failed — Windows path issues, network problems, lockfile conflicts —
+        // the user saw no error, the boot continued, `uv run jarvis serve`
+        // then ran in an under-provisioned venv, and the user waited the full
+        // 600s health-check window before getting "Jarvis server did not
+        // become healthy in time" with no actionable detail (issue #331).
+        //
+        // Now: capture stderr, check the exit status, surface a useful error
+        // to the user BEFORE the long server-start wait. The status detail
+        // message also indicates this can take a couple of minutes on first
+        // boot so users don't restart the app thinking it's stuck.
+        {
+            let mut s = status.lock().await;
+            s.detail =
+                "Installing dependencies (uv sync — may take 1-2 min on first boot)...".into();
+        }
+        let mut sync_cmd = tokio::process::Command::new(&uv_bin);
+        sync_cmd
+            .args([
+                "sync",
+                "--extra",
+                "desktop",
+                "--extra",
+                "inference-cloud",
+                "--extra",
+                "inference-google",
+                // openjarvis_rust lives in a uv dependency group (not the published
+                // `desktop` extra) so pip installs from PyPI don't require it (#584).
+                "--group",
+                "desktop-native",
+                // Install what is missing while retaining unrelated packages.
+                // Optional features are opt-in installs on top of
+                // this set: spoken replies need `uv sync --inexact --extra voice`,
+                // and Kokoro downloads its spaCy English model at first use. An
+                // exact sync would uninstall both on every app launch, so voice
+                // output would silently disappear again after each restart.
+                "--inexact",
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .current_dir(root);
+        // Avoid LD_LIBRARY_PATH leak when running inside an AppImage (#455).
+        prepare_subprocess_for_appimage(&mut sync_cmd);
+        prepare_backend_python(&mut sync_cmd);
+        add_cargo_bin_to_path(&mut sync_cmd);
+        sync_cmd.kill_on_drop(true);
+        let sync_output = sync_cmd.output().await;
+        match sync_output {
+            Ok(out) if !out.status.success() => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let mut s = status.lock().await;
+                s.error = Some(format_uv_sync_failure(root, out.status.code(), &stderr));
+                return;
+            }
+            Err(e) => {
+                let mut s = status.lock().await;
+                s.error = Some(format_uv_sync_spawn_error(root, &uv_bin, &e.to_string()));
+                return;
+            }
+            Ok(_) => {} // success — fall through
+        }
+
+        {
+            let mut s = status.lock().await;
+            s.detail = "Verifying Rust extension (openjarvis_rust)...".into();
+        }
+        if let Err(err) = verify_openjarvis_rust_extension(root, &uv_bin).await {
+            let mut s = status.lock().await;
+            s.error = Some(err);
+            return;
+        }
     }
 
     {
@@ -1586,14 +1887,28 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         s.detail = format!("Starting API server from {}...", root.display());
     }
 
-    let mut cmd = tokio::process::Command::new(&uv_bin);
-    let mut serve_argv: Vec<String> = vec![
-        "run".into(),
-        "jarvis".into(),
-        "serve".into(),
-        "--port".into(),
-        JARVIS_PORT.to_string(),
-    ];
+    #[cfg(target_os = "windows")]
+    let bootstrap = match desktop_bootstrap::BootstrapServer::new() {
+        Ok(value) => Some(value),
+        Err(error) => {
+            // Chat startup remains available, while approval mutations stay
+            // fail-closed because Python receives no trusted UI session.
+            eprintln!("Desktop approval bootstrap unavailable: {error}");
+            None
+        }
+    };
+
+    let mut cmd = tokio::process::Command::new(
+        test_jarvis
+            .as_deref()
+            .unwrap_or_else(|| std::path::Path::new(&uv_bin)),
+    );
+    let mut serve_argv: Vec<String> = if boot_config.is_test {
+        vec!["serve".into()]
+    } else {
+        vec!["run".into(), "jarvis".into(), "serve".into()]
+    };
+    serve_argv.extend(["--port".into(), boot_config.port.to_string()]);
     serve_argv.extend(plan.serve_args.iter().cloned());
     // If the Ollama pull fell back to a different tag than planned, serve the
     // tag that is actually present. boot_plan always emits `--model` followed
@@ -1608,7 +1923,13 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             ),
         }
     }
+    #[cfg(target_os = "windows")]
+    if let Some(bootstrap) = bootstrap.as_ref() {
+        serve_argv.push("--desktop-bootstrap-pipe".into());
+        serve_argv.push(bootstrap.pipe_name().into());
+    }
     cmd.args(&serve_argv)
+        .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .current_dir(root);
@@ -1617,27 +1938,69 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
     // additions aren't accidentally stripped.
     prepare_subprocess_for_appimage(&mut cmd);
     prepare_backend_python(&mut cmd);
+    match desktop_child_environment(&boot_config) {
+        Ok(environment) => {
+            for (key, value) in environment {
+                cmd.env(key, value);
+            }
+        }
+        Err(error) => {
+            status.lock().await.error = Some(error);
+            return;
+        }
+    }
 
     // Inject cloud API keys from secure desktop storage.
     for (key, value) in cloud_keys_for_inference(&cfg) {
         cmd.env(&key, &value);
     }
+    record_test_boot_stage(&boot_config, "backend_spawn_started");
     let jarvis_child = spawn_owned_child(&mut cmd);
 
     match jarvis_child {
         Ok(mut child) => {
-            // Start draining stderr immediately. If we wait until the
-            // health check returns we risk filling the 4 KB Windows pipe
-            // buffer during startup logging and hanging the child before
-            // it can bind its HTTP port — exactly the symptom in #309.
-            let stderr_handle = child.stderr.take();
-            let mut mgr = backend.lock().await;
-            let tail = mgr.jarvis_stderr_tail.clone();
-            mgr.jarvis = Some(ChildHandle { child });
-            drop(mgr);
-            if let Some(stderr) = stderr_handle {
-                spawn_jarvis_stderr_drainer(stderr, tail);
+            record_test_boot_stage(&boot_config, "backend_child_spawned");
+            let launcher_pid = child.id();
+            // Drain startup output while bootstrap waits so a full Windows
+            // stderr pipe cannot stall the child before it connects.
+            if let Some(stderr) = child.stderr.take() {
+                let tail = backend.lock().await.jarvis_stderr_tail.clone();
+                let test_log_path = boot_config
+                    .log_root
+                    .as_ref()
+                    .filter(|_| boot_config.is_test)
+                    .map(|root| root.join("backend.stderr.log"));
+                spawn_jarvis_stderr_drainer(stderr, tail, test_log_path);
             }
+            #[cfg(target_os = "windows")]
+            let trusted_approval = if let Some(bootstrap) = bootstrap {
+                match bootstrap.authenticate(&mut child).await {
+                    Ok(bootstrap) => Some(Arc::new(Mutex::new(DesktopApprovalConnection {
+                        base_url: format!("http://{}:{}", boot_config.host, boot_config.port),
+                        session: bootstrap.session,
+                        renewal: bootstrap.renewal,
+                        fault: None,
+                    }))),
+                    Err(error) => {
+                        // The child may still provide ordinary local chat, but
+                        // it has no approval session and mutation APIs fail closed.
+                        eprintln!("Desktop approval bootstrap refused: {error}");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            #[cfg(target_os = "windows")]
+            record_test_bootstrap_status(&boot_config, trusted_approval.is_some(), launcher_pid);
+            #[cfg(not(target_os = "windows"))]
+            record_test_bootstrap_status(&boot_config, false, launcher_pid);
+            let mut mgr = backend.lock().await;
+            #[cfg(target_os = "windows")]
+            {
+                mgr.trusted_approval = trusted_approval;
+            }
+            mgr.jarvis = Some(ChildHandle { child });
         }
         Err(e) => {
             let mut s = status.lock().await;
@@ -1651,7 +2014,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
         }
     }
 
-    let server_url = format!("http://127.0.0.1:{}/health", JARVIS_PORT);
+    let server_url = format!("http://{}:{}/health", boot_config.host, boot_config.port);
     match wait_for_jarvis_health(&server_url, Duration::from_secs(600), &backend).await {
         JarvisStartResult::Ready => {}
         JarvisStartResult::ServiceUnavailable(body) => {
@@ -1662,7 +2025,7 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
                  Check the server logs, or run 'uv run jarvis serve --port {}{}' \
                  from {} to see the engine error.\n\n\
                  Server response:\n{}",
-                JARVIS_PORT,
+                boot_config.port,
                 // Show the args actually passed (after `serve --port <port>`),
                 // including any post-fallback `--model` override.
                 match serve_argv.get(5..) {
@@ -1751,8 +2114,9 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
 // Tauri commands
 // ---------------------------------------------------------------------------
 
-fn api_base() -> String {
-    format!("http://127.0.0.1:{}", JARVIS_PORT)
+fn api_base() -> Result<String, String> {
+    let boot = DesktopBootConfig::from_env()?;
+    Ok(format!("http://{}:{}", boot.host, boot.port))
 }
 
 #[tauri::command]
@@ -1761,8 +2125,12 @@ async fn get_setup_status(state: tauri::State<'_, SharedStatus>) -> Result<Setup
 }
 
 #[tauri::command]
-fn get_api_base() -> String {
-    api_base()
+fn get_api_base() -> Result<serde_json::Value, String> {
+    let boot = DesktopBootConfig::from_env()?;
+    Ok(serde_json::json!({
+        "url": format!("http://{}:{}", boot.host, boot.port),
+        "testProfile": boot.is_test,
+    }))
 }
 
 #[tauri::command]
@@ -1804,7 +2172,7 @@ async fn check_health(api_url: String) -> Result<serde_json::Value, String> {
     let url = format!(
         "{}/health",
         if api_url.is_empty() {
-            api_base()
+            api_base()?
         } else {
             api_url
         }
@@ -1820,7 +2188,7 @@ async fn check_health(api_url: String) -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn fetch_energy(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1835,7 +2203,7 @@ async fn fetch_energy(api_url: String) -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn fetch_telemetry(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1850,7 +2218,7 @@ async fn fetch_telemetry(api_url: String) -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn fetch_traces(api_url: String, limit: u32) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1865,7 +2233,7 @@ async fn fetch_traces(api_url: String, limit: u32) -> Result<serde_json::Value, 
 #[tauri::command]
 async fn fetch_trace(api_url: String, trace_id: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1880,7 +2248,7 @@ async fn fetch_trace(api_url: String, trace_id: String) -> Result<serde_json::Va
 #[tauri::command]
 async fn fetch_learning_stats(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1895,7 +2263,7 @@ async fn fetch_learning_stats(api_url: String) -> Result<serde_json::Value, Stri
 #[tauri::command]
 async fn fetch_learning_policy(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1910,7 +2278,7 @@ async fn fetch_learning_policy(api_url: String) -> Result<serde_json::Value, Str
 #[tauri::command]
 async fn fetch_memory_stats(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1929,7 +2297,7 @@ async fn search_memory(
     top_k: u32,
 ) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1948,7 +2316,7 @@ async fn search_memory(
 #[tauri::command]
 async fn fetch_agents(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1963,7 +2331,7 @@ async fn fetch_agents(api_url: String) -> Result<serde_json::Value, String> {
 #[tauri::command]
 async fn fetch_models(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -1977,6 +2345,7 @@ async fn fetch_models(api_url: String) -> Result<serde_json::Value, String> {
 
 #[tauri::command]
 async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
+    let boot_config = DesktopBootConfig::from_env()?;
     let uv_bin = resolve_bin("uv");
 
     let mut cmd_args = vec!["run".to_string(), "jarvis".to_string()];
@@ -1984,6 +2353,9 @@ async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
 
     let mut cmd = tokio::process::Command::new(&uv_bin);
     cmd.args(&cmd_args);
+    for (key, value) in desktop_child_environment(&boot_config)? {
+        cmd.env(key, value);
+    }
     // Run from the project root so `uv run jarvis` resolves the OpenJarvis
     // project regardless of the app's launch cwd. In a packaged install the
     // cwd isn't the checkout, so without this `jarvis` isn't found and the
@@ -1994,6 +2366,12 @@ async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
     }
 
     let is_serve = args.first().map(|a| a.as_str() == "serve").unwrap_or(false);
+
+    if is_serve {
+        // The managed desktop endpoint is defined by the verified boot
+        // configuration, never by the caller's inherited environment.
+        cmd.args(["--port", &boot_config.port.to_string()]);
+    }
 
     if !is_serve {
         // Short-lived command (e.g. `stop`, `status`): wait for it and return
@@ -2022,14 +2400,14 @@ async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
 
     let tail: StderrTail = Arc::new(Mutex::new(Vec::new()));
     if let Some(stderr) = child.stderr.take() {
-        spawn_jarvis_stderr_drainer(stderr, tail.clone());
+        spawn_jarvis_stderr_drainer(stderr, tail.clone(), None);
     }
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
-    let url = format!("http://127.0.0.1:{}/health", JARVIS_PORT);
+    let url = format!("http://{}:{}/health", boot_config.host, boot_config.port);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
 
     loop {
@@ -2048,15 +2426,15 @@ async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
                 // Leave the server running (the Child is detached on drop —
                 // kill_on_drop defaults to false); `stop` tears it down.
                 return Ok(format!(
-                    "jarvis serve is ready on http://127.0.0.1:{}",
-                    JARVIS_PORT
+                    "jarvis serve is ready on http://{}:{}",
+                    boot_config.host, boot_config.port
                 ));
             }
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(format!(
                 "jarvis serve did not become healthy on port {} within 120s.",
-                JARVIS_PORT
+                boot_config.port
             ));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2066,7 +2444,7 @@ async fn run_jarvis_command(args: Vec<String>) -> Result<String, String> {
 #[tauri::command]
 async fn fetch_savings(api_url: String) -> Result<serde_json::Value, String> {
     let base = if api_url.is_empty() {
-        api_base()
+        api_base()?
     } else {
         api_url
     };
@@ -2403,7 +2781,15 @@ async fn reload_cloud_keys_for_owned_backend(
     status: &SharedStatus,
     keys: Vec<(String, String)>,
 ) {
-    let reload_url = format!("http://127.0.0.1:{}/v1/cloud/reload", JARVIS_PORT);
+    let Ok(boot_config) = DesktopBootConfig::from_env() else {
+        // A malformed test profile must not redirect cloud credentials to the
+        // production endpoint.
+        return;
+    };
+    let reload_url = format!(
+        "http://{}:{}/v1/cloud/reload",
+        boot_config.host, boot_config.port
+    );
     reload_cloud_keys_for_owned_backend_at(backend, status, keys, &reload_url).await;
 }
 
@@ -2585,8 +2971,18 @@ fn legacy_config_is_confirmed() -> bool {
     true
 }
 
-/// Path to the inference-source config (~/.openjarvis/inference.json).
+/// Path to the inference-source config. Test-profile state is kept below the
+/// verified DesktopBootConfig root so a lifecycle harness cannot read or
+/// modify the user's normal desktop setup.
 fn inference_config_path() -> std::path::PathBuf {
+    if std::env::var("OPENJARVIS_DESKTOP_PROFILE").as_deref() == Ok("test") {
+        let boot = DesktopBootConfig::from_env()
+            .expect("invalid desktop test profile must not use the production setup store");
+        return boot
+            .config_root
+            .expect("validated desktop test profile has a config root")
+            .join("inference.json");
+    }
     std::path::PathBuf::from(home_dir())
         .join(".openjarvis")
         .join("inference.json")
@@ -2911,14 +3307,21 @@ fn upsert_engine_host(existing: &str, engine: &str, host: &str) -> Result<String
     Ok(doc.to_string())
 }
 
-/// Write the custom-endpoint host into ~/.openjarvis/config.toml so
+/// Write the custom-endpoint host into the active desktop config.toml so
 /// `jarvis serve` (which reads that file via load_config) points at it.
 /// The `<ENGINE>_HOST` env var is unreliable — it is shadowed by the engine's
 /// non-empty default host in the Python layer — so config.toml is the override.
 fn set_engine_host_in_config(engine: &str, host: &str) -> Result<(), String> {
-    let path = std::path::PathBuf::from(home_dir())
-        .join(".openjarvis")
-        .join("config.toml");
+    let path = if std::env::var("OPENJARVIS_DESKTOP_PROFILE").as_deref() == Ok("test") {
+        DesktopBootConfig::from_env()?
+            .config_root
+            .ok_or("validated desktop test profile has no config root")?
+            .join("config.toml")
+    } else {
+        std::path::PathBuf::from(home_dir())
+            .join(".openjarvis")
+            .join("config.toml")
+    };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -3340,12 +3743,470 @@ async fn hide_overlay() -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
+// Trusted approval bridge. The WebView never receives the bootstrap session,
+// CSRF value, or proof. Only the `approval` window may invoke these commands.
+// ---------------------------------------------------------------------------
+
+fn require_approval_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "approval" {
+        return Err("approval commands are restricted to the approval window".into());
+    }
+    Ok(())
+}
+
+fn validate_approval_id(request_id: &str) -> Result<(), String> {
+    if request_id.len() != 32 || !request_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid approval request identifier".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+async fn desktop_approval_connection(
+    backend: &SharedBackend,
+) -> Result<SharedDesktopApproval, String> {
+    backend
+        .lock()
+        .await
+        .trusted_approval
+        .clone()
+        .ok_or_else(|| "Trusted approval session is unavailable. Reopen OpenJarvis.".into())
+}
+
+#[cfg(target_os = "windows")]
+async fn trusted_approval_request(
+    window: &tauri::WebviewWindow,
+    backend: &SharedBackend,
+    path: String,
+    method: reqwest::Method,
+    expected_session: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    require_approval_window(window)?;
+    let connection = desktop_approval_connection(backend).await?;
+    let (session, url) = {
+        let state = connection.lock().await;
+        if let Some(code) = state.fault {
+            return Err(code.into());
+        }
+        if expected_session.is_some_and(|id| id != state.session.session_id) {
+            return Err("Approval session changed; review the request again.".into());
+        }
+        (state.session.clone(), format!("{}{path}", state.base_url))
+    };
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .request(method, url)
+        .header("x-approval-session", &session.session_id)
+        .header("x-approval-token", &session.token)
+        .header("x-approval-csrf", &session.csrf)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let body = response.json::<serde_json::Value>().await.ok();
+        let code = match body
+            .as_ref()
+            .and_then(|value| value.pointer("/detail/code"))
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("approval_session_expired") => "approval_session_expired",
+            Some("approval_session_invalid") => "approval_session_invalid",
+            _ => return Err("approval backend returned HTTP 403".into()),
+        };
+        let mut state = connection.lock().await;
+        // A slow response for the retired session must not invalidate its replacement.
+        if state.session.session_id == session.session_id
+            && state.fault != Some("approval_session_expired")
+        {
+            state.fault = Some(code);
+        }
+        return Err(code.into());
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "approval backend returned HTTP {}",
+            response.status()
+        ));
+    }
+    response.json().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn approval_reconnect(
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<(), String> {
+    require_approval_window(&window)?;
+    #[cfg(target_os = "windows")]
+    {
+        let connection = desktop_approval_connection(backend.inner()).await?;
+        let mut state = connection.lock().await;
+        if state.fault.is_none() {
+            return Ok(());
+        }
+        // Only the live pipe from PID/proof-verified bootstrap can replace a
+        // rejected HTTP session. No HTTP renewal or retry of a prior decision.
+        let Some(mut channel) = state.renewal.take() else {
+            state.fault = Some("approval_reconnect_unavailable");
+            return Err("approval_reconnect_unavailable".into());
+        };
+        match channel.renew().await {
+            Ok(session) => {
+                let expired = state.fault == Some("approval_session_expired");
+                state.session = session;
+                state.renewal = Some(channel);
+                state.fault = None;
+                if expired {
+                    if let Some(results) = approval_expiry_test_results() {
+                        let evidence = serde_json::json!({
+                            "desktop_pid": std::process::id(),
+                            "renewed_after_http_403": true,
+                        });
+                        let _ = std::fs::write(
+                            results.join("approval-session-reconnected.json"),
+                            evidence.to_string(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            Err(_) => {
+                state.fault = Some("approval_reconnect_unavailable");
+                Err("approval_reconnect_unavailable".into())
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = backend;
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+/// Native confirmation is deliberately owned by Rust. The React approval
+/// panel supplies only an ID; every displayed field is reloaded from the
+/// authenticated backend immediately before the OS dialog is shown.
+async fn native_confirm_approval(
+    window: &tauri::WebviewWindow,
+    item: &serde_json::Value,
+) -> Result<bool, String> {
+    let action = item
+        .get("action")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let reason = item
+        .get("reason")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let target = item
+        .get("target")
+        .and_then(|value| value.as_str())
+        .unwrap_or("");
+    let expires = item
+        .get("expires_in_seconds")
+        .and_then(|value| value.as_i64())
+        .unwrap_or(0);
+    // Do not let requests without a server-provided explanation be approved.
+    if action.is_empty() || reason.trim().is_empty() || expires <= 0 {
+        return Err("Approval request is incomplete or expired".into());
+    }
+    let message = format!(
+        "Agent/Tool action: {action}\nPurpose: {reason}\nTarget: {}\nRisk: confirmation-required\nExternal transfer: not declared\nExpires in: {expires}s\n\nApprove this exact server-validated request?",
+        if target.is_empty() { "not specified" } else { target }
+    );
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .app_handle()
+        .dialog()
+        .message(message)
+        .title("OpenJarvis security confirmation")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Approve once".into(),
+            "Deny".into(),
+        ))
+        .show(move |approved| {
+            let _ = sender.send(approved);
+        });
+    receiver
+        .await
+        .map_err(|_| "Native confirmation dialog was closed".to_string())
+}
+
+fn show_approval_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window("approval") {
+        if window.is_minimized()? {
+            window.unminimize()?;
+        }
+        window.show()?;
+        window.set_focus()?;
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(app, "approval", tauri::WebviewUrl::App("index.html".into()))
+        .title("OpenJarvis Security approvals")
+        .inner_size(520.0, 680.0)
+        .resizable(false)
+        .visible(true)
+        .focused(true)
+        .build()?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_approval_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Only the OpenJarvis main window can open Security approvals.".into());
+    }
+    let result = show_approval_window(window.app_handle());
+    if let Some(root) = DesktopBootConfig::from_env()
+        .ok()
+        .as_ref()
+        .and_then(approval_window_test_results)
+    {
+        let evidence = serde_json::json!({
+            "desktop_pid": std::process::id(),
+            "opened": result.is_ok(),
+        });
+        let _ = std::fs::write(
+            root.join("approval-window-open-status.json"),
+            evidence.to_string(),
+        );
+    }
+    result.map_err(|error| error.to_string())
+}
+
+fn approval_window_test_results(boot: &DesktopBootConfig) -> Option<std::path::PathBuf> {
+    if !boot.is_test
+        || std::env::var("OPENJARVIS_DESKTOP_TEST_APPROVAL_WINDOW").as_deref() != Ok("1")
+    {
+        return None;
+    }
+    boot.config_root
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|root| root.join("Results"))
+}
+
+#[cfg(target_os = "windows")]
+fn approval_expiry_test_results() -> Option<std::path::PathBuf> {
+    std::env::var("OPENJARVIS_DESKTOP_TEST_APPROVAL_TTL").ok()?;
+    approval_window_test_results(&DesktopBootConfig::from_env().ok()?)
+}
+
+#[cfg(target_os = "windows")]
+fn record_approval_window_test(
+    window: &tauri::WebviewWindow,
+    approvals: &Result<serde_json::Value, String>,
+) {
+    if window.label() != "approval" {
+        return;
+    }
+    if std::env::var("OPENJARVIS_DESKTOP_TEST_APPROVAL_WINDOW").as_deref() != Ok("1") {
+        return;
+    }
+    let Some(results) = DesktopBootConfig::from_env()
+        .ok()
+        .as_ref()
+        .and_then(approval_window_test_results)
+    else {
+        return;
+    };
+    // Record that the actual visible WebView reached the list IPC. Never
+    // persist approval metadata, connection errors, or session material.
+    let count = approvals.as_ref().ok().and_then(|response| {
+        response
+            .get("actions")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len)
+    });
+    let evidence = serde_json::json!({
+        "desktop_pid": std::process::id(),
+        "window_label": window.label(),
+        "visible": window.is_visible().unwrap_or(false),
+        "list_loaded": count.is_some(),
+        "pending_count": count,
+    });
+    let _ = std::fs::write(
+        results.join("approval-window-status.json"),
+        evidence.to_string(),
+    );
+}
+
+#[tauri::command]
+async fn approval_session_status(
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    require_approval_window(&window)?;
+    #[cfg(target_os = "windows")]
+    {
+        let connected = trusted_approval_request(
+            &window,
+            backend.inner(),
+            "/v1/security/approvals".into(),
+            reqwest::Method::GET,
+            None,
+        )
+        .await
+        .is_ok();
+        return Ok(serde_json::json!({"connected": connected}));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = backend;
+        Ok(serde_json::json!({"connected": false}))
+    }
+}
+
+#[tauri::command]
+async fn approval_list(
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let result = trusted_approval_request(
+            &window,
+            backend.inner(),
+            "/v1/security/approvals".into(),
+            reqwest::Method::GET,
+            None,
+        )
+        .await;
+        record_approval_window_test(&window, &result);
+        result
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, backend);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
+async fn approval_decide(
+    request_id: String,
+    approved: bool,
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    validate_approval_id(&request_id)?;
+    let decision = if approved { "approve" } else { "deny" };
+    #[cfg(target_os = "windows")]
+    {
+        require_approval_window(&window)?;
+        if !approved {
+            return trusted_approval_request(
+                &window,
+                backend.inner(),
+                format!("/v1/security/approvals/{request_id}/{decision}"),
+                reqwest::Method::POST,
+                None,
+            )
+            .await;
+        }
+        let connection = desktop_approval_connection(backend.inner()).await?;
+        let session_id = connection.lock().await.session.session_id.clone();
+        let pending = trusted_approval_request(
+            &window,
+            backend.inner(),
+            "/v1/security/approvals".into(),
+            reqwest::Method::GET,
+            Some(&session_id),
+        )
+        .await?;
+        let item = pending
+            .get("actions")
+            .and_then(|actions| actions.as_array())
+            .and_then(|actions| {
+                actions.iter().find(|item| {
+                    item.get("id").and_then(|id| id.as_str()) == Some(request_id.as_str())
+                })
+            })
+            .cloned()
+            .ok_or("Approval request is no longer pending")?;
+        if !native_confirm_approval(&window, &item).await? {
+            return Err("User denied native confirmation".into());
+        }
+        let current = trusted_approval_request(
+            &window,
+            backend.inner(),
+            "/v1/security/approvals".into(),
+            reqwest::Method::GET,
+            Some(&session_id),
+        )
+        .await?;
+        let unchanged = current
+            .get("actions")
+            .and_then(|actions| actions.as_array())
+            .and_then(|actions| {
+                actions.iter().find(|candidate| {
+                    candidate.get("id") == item.get("id")
+                        && candidate.get("arguments_hash") == item.get("arguments_hash")
+                })
+            })
+            .is_some();
+        if !unchanged {
+            return Err(
+                "Approval request changed, expired, or was cancelled; confirmation was discarded"
+                    .into(),
+            );
+        }
+        return trusted_approval_request(
+            &window,
+            backend.inner(),
+            format!("/v1/security/approvals/{request_id}/{decision}"),
+            reqwest::Method::POST,
+            Some(&session_id),
+        )
+        .await;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (request_id, approved, window, backend, decision);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
+async fn approval_cancel(
+    request_id: String,
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    validate_approval_id(&request_id)?;
+    #[cfg(target_os = "windows")]
+    return trusted_approval_request(
+        &window,
+        backend.inner(),
+        format!("/v1/security/approvals/{request_id}/cancel"),
+        reqwest::Method::POST,
+        None,
+    )
+    .await;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (request_id, window, backend);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // App entry point
 // ---------------------------------------------------------------------------
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend: SharedBackend = Arc::new(Mutex::new(BackendManager::default()));
+    let test_boot_config = DesktopBootConfig::from_env().ok();
+    if let Some(boot) = test_boot_config.as_ref() {
+        record_test_boot_stage(boot, "desktop_run_entered");
+    }
     let configured_at_launch = match read_configured_inference_config() {
         Some(cfg) if cfg.confirmed => {
             // A confirmed source never consumes a staging slot. Clear any
@@ -3366,6 +4227,16 @@ pub fn run() {
             None
         }
     };
+    if let Some(boot) = test_boot_config.as_ref() {
+        record_test_boot_stage(
+            boot,
+            if configured_at_launch.is_some() {
+                "launch_config_confirmed"
+            } else {
+                "launch_config_missing_or_unconfirmed"
+            },
+        );
+    }
     let initial_status = configured_at_launch
         .as_ref()
         .map(SetupStatus::starting)
@@ -3393,6 +4264,88 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }))
+        .on_page_load(|webview, payload| {
+            let origin = payload.url();
+            let bundled_page = matches!(
+                (origin.scheme(), origin.host_str()),
+                ("http" | "https", Some("tauri.localhost")) | ("tauri", Some("localhost"))
+            );
+            if !bundled_page || payload.event() != tauri::webview::PageLoadEvent::Finished {
+                return;
+            }
+            #[cfg(target_os = "windows")]
+            if webview.label() == "approval" && approval_expiry_test_results().is_some() {
+                // Exercise reconnection in the test profile only. The selector
+                // cannot trigger approve, deny, or cancel.
+                let _ = webview.eval(
+                    r#"(() => {
+                        const reconnect = () => {
+                            const button = document.querySelector(
+                                'button[data-approval-session-reconnect="expired"]:not([disabled])'
+                            );
+                            if (!button) return false;
+                            button.click();
+                            return true;
+                        };
+                        if (reconnect()) return;
+                        const observer = new MutationObserver(() => {
+                            if (reconnect()) observer.disconnect();
+                        });
+                        observer.observe(document.documentElement, {
+                            childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']
+                        });
+                        setTimeout(() => observer.disconnect(), 70000);
+                    })()"#,
+                );
+                return;
+            }
+            if webview.label() != "main" {
+                return;
+            }
+            // The built-in app serves fresh assets. Retire the previous
+            // browser PWA worker for this bundled origin only.
+            if let Err(error) = webview.eval(include_str!("retire_desktop_service_worker.js")) {
+                eprintln!("Could not start Desktop service-worker migration: {error}");
+            }
+            if DesktopBootConfig::from_env()
+                .ok()
+                .as_ref()
+                .and_then(approval_window_test_results)
+                .is_none()
+            {
+                return;
+            }
+            // Exercise the real entry only in the isolated GUI smoke test.
+            // The selector never matches actions inside the approval window.
+            if let Err(error) = webview.eval(
+                r#"(() => {
+                    const open = () => {
+                        const button = document.querySelector('button[data-security-approvals-entry]');
+                        if (!button) return false;
+                        button.click();
+                        return true;
+                    };
+                    if (open()) return;
+                    const observer = new MutationObserver(() => {
+                        if (open()) observer.disconnect();
+                    });
+                    observer.observe(document.documentElement, { childList: true, subtree: true });
+                    setTimeout(() => {
+                        observer.disconnect();
+                        if (!document.querySelector('button[data-security-approvals-entry]')) {
+                            console.warn('Isolated Security approvals entry was not rendered', JSON.stringify({
+                                modulePaths: Array.from(document.querySelectorAll('script[type=module]'), s => new URL(s.src).pathname),
+                                rootChildren: document.getElementById('root')?.childElementCount ?? -1,
+                                buttonCount: document.querySelectorAll('button').length,
+                                tauriAvailable: Boolean(window.__TAURI_INTERNALS__),
+                            }));
+                        }
+                    }, 10000);
+                })()"#,
+            ) {
+                eprintln!("Security approvals UI smoke script failed: {error}");
+            }
+        })
         .setup(move |app| {
             // System tray
             let show = MenuItemBuilder::with_id("show", "Show / Hide").build(app)?;
@@ -3481,6 +4434,12 @@ pub fn run() {
             search_memory,
             fetch_agents,
             fetch_models,
+            open_approval_window,
+            approval_session_status,
+            approval_reconnect,
+            approval_list,
+            approval_decide,
+            approval_cancel,
             run_jarvis_command,
             fetch_savings,
             submit_savings,
@@ -3515,17 +4474,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        boot_plan, default_local_model, discard_pending_inference_setup_at,
-        format_extension_import_failure, format_missing_rust_toolchain, format_port_unavailable,
-        format_uv_sync_failure, format_uv_sync_spawn_error, managed_cloud_key_names,
-        matching_installed_model, model_names_match, normalize_host,
-        parse_configured_inference_config, parse_ollama_model_names,
-        persist_confirmed_inference_config_at, preferred_installed_model,
+        boot_plan, default_local_model, desktop_child_environment,
+        discard_pending_inference_setup_at, format_extension_import_failure,
+        format_missing_rust_toolchain, format_port_unavailable, format_uv_sync_failure,
+        format_uv_sync_spawn_error, managed_cloud_key_names, matching_installed_model,
+        model_names_match, normalize_host, parse_configured_inference_config,
+        parse_ollama_model_names, persist_confirmed_inference_config_at, preferred_installed_model,
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
         startup_installed_model, upsert_engine_host, uv_sync_stderr_tail, BackendManager,
-        InferenceConfig, InferenceCredentialStore, PendingInferenceRollback, SetupStatus,
-        SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
+        DesktopBootConfig, InferenceConfig, InferenceCredentialStore, PendingInferenceRollback,
+        SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND, JARVIS_PORT, PENDING_INFERENCE_API_KEY,
     };
     use std::collections::HashMap;
     use std::path::Path;
@@ -3581,6 +4540,111 @@ mod tests {
             std::process::id(),
             nonce
         ))
+    }
+
+    #[test]
+    fn desktop_boot_config_keeps_production_defaults() {
+        assert_eq!(
+            DesktopBootConfig::production(),
+            DesktopBootConfig {
+                host: "127.0.0.1".into(),
+                port: JARVIS_PORT,
+                config_root: None,
+                data_root: None,
+                workspace_root: None,
+                log_root: None,
+                is_test: false,
+            }
+        );
+    }
+
+    #[test]
+    fn desktop_boot_config_applies_isolated_test_profile_and_child_environment() {
+        let root = unique_test_root("desktop-boot-config");
+        let allowed = root.join("DesktopLifecycle");
+        let test_root = allowed.join("case");
+        std::fs::create_dir_all(&test_root).unwrap();
+        let config = DesktopBootConfig::test_profile(
+            test_root.to_str().unwrap(),
+            "18765",
+            &allowed.canonicalize().unwrap(),
+        )
+        .unwrap();
+
+        assert!(config.is_test);
+        assert_eq!(config.host, "127.0.0.1");
+        assert_eq!(config.port, 18765);
+        let config_root = config.config_root.clone().unwrap();
+        let data_root = config.data_root.clone().unwrap();
+        let workspace_root = config.workspace_root.clone().unwrap();
+        let log_root = config.log_root.clone().unwrap();
+        let environment = desktop_child_environment(&config).unwrap();
+        assert_eq!(
+            environment,
+            vec![
+                ("OPENJARVIS_HOME", config_root.clone()),
+                ("OPENJARVIS_CONFIG", config_root.join("config.toml")),
+                ("OPENJARVIS_DESKTOP_DATA_ROOT", data_root.clone()),
+                ("OPENJARVIS_WORKSPACE", workspace_root.clone()),
+                ("OPENJARVIS_LOG_ROOT", log_root.clone()),
+            ]
+        );
+        assert!(config_root.is_dir());
+        assert!(data_root.is_dir());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_boot_config_rejects_invalid_ports_and_roots_outside_lifecycle_base() {
+        let root = unique_test_root("desktop-boot-config-reject");
+        let allowed = root.join("DesktopLifecycle");
+        let test_root = allowed.join("case");
+        let production_root = root.join("production");
+        std::fs::create_dir_all(&test_root).unwrap();
+        std::fs::create_dir_all(&production_root).unwrap();
+        let allowed = allowed.canonicalize().unwrap();
+
+        assert!(
+            DesktopBootConfig::test_profile(test_root.to_str().unwrap(), "0", &allowed).is_err()
+        );
+        assert!(
+            DesktopBootConfig::test_profile(test_root.to_str().unwrap(), "8000", &allowed).is_err()
+        );
+        assert!(DesktopBootConfig::test_profile(
+            production_root.to_str().unwrap(),
+            "18765",
+            &allowed,
+        )
+        .is_err());
+        assert!(DesktopBootConfig::test_profile(r"\\server\share", "18765", &allowed).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn desktop_boot_config_rejects_an_incomplete_test_profile() {
+        static ENVIRONMENT_LOCK: StdMutex<()> = StdMutex::new(());
+        let _guard = ENVIRONMENT_LOCK.lock().unwrap();
+        let names = [
+            "OPENJARVIS_DESKTOP_PROFILE",
+            "OPENJARVIS_DESKTOP_TEST_ROOT",
+            "OPENJARVIS_DESKTOP_BACKEND_PORT",
+        ];
+        let original: Vec<_> = names
+            .iter()
+            .map(|name| (*name, std::env::var_os(name)))
+            .collect();
+        std::env::set_var("OPENJARVIS_DESKTOP_PROFILE", "test");
+        std::env::remove_var("OPENJARVIS_DESKTOP_TEST_ROOT");
+        std::env::remove_var("OPENJARVIS_DESKTOP_BACKEND_PORT");
+        let result = DesktopBootConfig::from_env();
+        for (name, value) in original {
+            if let Some(value) = value {
+                std::env::set_var(name, value);
+            } else {
+                std::env::remove_var(name);
+            }
+        }
+        assert!(matches!(result, Err(message) if message.contains("TEST_ROOT")));
     }
 
     #[test]

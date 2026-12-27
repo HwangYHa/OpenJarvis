@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from typing import Dict, List, Optional
 
 from openjarvis.connectors._stubs import BaseConnector
@@ -44,8 +45,19 @@ class SyncScheduler:
         Defaults to ``3600`` (one hour).
     """
 
-    def __init__(self, sync_engine: SyncEngine, interval_seconds: int = 3600) -> None:
-        self._engine = sync_engine
+    def __init__(
+        self,
+        sync_engine: SyncEngine | None = None,
+        interval_seconds: int = 3600,
+        *,
+        start_sync: Callable[[BaseConnector], str] | None = None,
+    ) -> None:
+        if start_sync is not None:
+            self._sync = start_sync
+        elif sync_engine is not None:
+            self._sync = sync_engine.sync
+        else:
+            raise ValueError("A sync engine or managed sync callback is required")
         self._interval = interval_seconds
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
@@ -101,21 +113,20 @@ class SyncScheduler:
         self._thread = None
         logger.info("SyncScheduler stopped")
 
-    def run_once(self) -> Dict[str, int]:
+    def run_once(self) -> Dict[str, int | str]:
         """Sync all connected connectors once (synchronous, non-blocking test helper).
 
         Returns
         -------
-        dict[str, int]
+        dict[str, int | str]
             Mapping of ``connector_id`` → number of new chunks ingested.
             Only connectors that are currently connected are included.
         """
-        results: Dict[str, int] = {}
+        results: Dict[str, int | str] = {}
         for conn in self._connectors:
             if conn.is_connected():
                 try:
-                    count = self._engine.sync(conn)
-                    results[conn.connector_id] = count
+                    results[conn.connector_id] = self._sync(conn)
                 except Exception as exc:
                     logger.error(
                         "run_once sync failed for %s: %s", conn.connector_id, exc
@@ -132,11 +143,11 @@ class SyncScheduler:
             for conn in self._connectors:
                 if conn.is_connected():
                     try:
-                        count = self._engine.sync(conn)
+                        result = self._sync(conn)
                         logger.debug(
-                            "Scheduled sync completed for %s (%d items)",
+                            "Scheduled sync for %s returned %s",
                             conn.connector_id,
-                            count,
+                            result,
                         )
                     except Exception as exc:
                         logger.error(

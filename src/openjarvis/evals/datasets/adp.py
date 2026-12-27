@@ -32,6 +32,7 @@ from openjarvis.evals.core.types import EvalRecord
 HF_DATASET_ID = "neulab/agent-data-collection"
 # Use 'std' split — the normalised, model-agnostic format present in every config.
 HF_SPLIT = "std"
+HF_MAX_RETRIES = 1
 
 # All sub-configs available in the dataset. We concatenate them so the
 # corpus is as diverse as possible for the proposer's diagnose phase.
@@ -124,7 +125,7 @@ class ADPDataset(DatasetProvider):
         split: Optional[str] = None,
         seed: Optional[int] = None,
     ) -> None:
-        from datasets import load_dataset
+        from datasets import DownloadConfig, load_dataset
 
         # We use streaming to avoid pulling entire datasets into Arrow memory
         # for each config — the GC of large Arrow tables causes intermittent
@@ -143,19 +144,28 @@ class ADPDataset(DatasetProvider):
             row_cap = max_samples
 
         rows: List[MutableMapping[str, object]] = []
+        # Keep optional Hub probes bounded to one retry. Transport connect/read
+        # timeouts remain owned by huggingface_hub; this avoids changing a
+        # process-global socket timeout while preventing retry backoff from
+        # multiplying a transient outage across every dataset config.
+        download_config = DownloadConfig(max_retries=HF_MAX_RETRIES)
         for cfg in _CONFIGS:
             if row_cap is not None and len(rows) >= row_cap:
                 break
             try:
                 ds_stream = load_dataset(
-                    HF_DATASET_ID, cfg, split=HF_SPLIT, streaming=True
+                    HF_DATASET_ID,
+                    cfg,
+                    split=HF_SPLIT,
+                    streaming=True,
+                    download_config=download_config,
                 )
                 for row in ds_stream:
                     rows.append(dict(row))  # type: ignore[arg-type]
                     if row_cap is not None and len(rows) >= row_cap:
                         break
             except Exception:
-                # Skip configs that fail to load (gated, missing, etc.)
+                # Hub failures are non-fatal for this optional corpus.
                 continue
 
         effective_seed = 42 if seed is None else seed

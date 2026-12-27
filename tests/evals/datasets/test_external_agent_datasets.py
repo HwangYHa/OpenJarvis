@@ -26,7 +26,7 @@ import importlib
 
 import pytest
 
-pytestmark = pytest.mark.hub
+pytestmark = [pytest.mark.hub, pytest.mark.external]
 
 PROVIDERS = [
     ("openjarvis.evals.datasets.adp", "ADPDataset"),

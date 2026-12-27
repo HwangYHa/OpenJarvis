@@ -73,6 +73,11 @@ def _embedded_ipv4(addr: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     return None
 
 
+def is_blocked_host(hostname: str) -> bool:
+    """Check the explicit metadata endpoint denylist."""
+    return hostname in _BLOCKED_HOSTS
+
+
 def is_private_ip(ip_str: str) -> bool:
     """Check if an IP address is private/reserved."""
     try:
@@ -117,7 +122,7 @@ def _check_ssrf_python(url: str) -> Optional[str]:
         return "No hostname in URL"
 
     # Check blocked hosts
-    if hostname in _BLOCKED_HOSTS:
+    if is_blocked_host(hostname):
         return f"Blocked host: {hostname} (cloud metadata endpoint)"
 
     # If the hostname is itself an IP literal, classify it directly.
@@ -206,4 +211,4 @@ def _disguised_ipv4(host: str) -> ipaddress.IPv4Address | None:
     return addr
 
 
-__all__ = ["check_ssrf", "is_private_ip"]
+__all__ = ["check_ssrf", "is_blocked_host", "is_private_ip"]

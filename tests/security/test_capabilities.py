@@ -81,6 +81,22 @@ class TestCapability:
             "tool:invoke",
             "schedule:create",
             "system:admin",
+            "local:inference",
+            "internet:search",
+            "web:read",
+            "web:write",
+            "file:delete",
+            "shell:execute",
+            "process:launch",
+            "screen:capture",
+            "computer:control",
+            "mcp:connect",
+            "external:api",
+            "secret:access",
+            "system:modify",
+            "schedule:task",
+            "data:export",
+            "iot:control",
         }
         actual = {c.value for c in Capability}
         assert expected == actual
@@ -230,7 +246,7 @@ class TestCapabilityPolicy:
             *(root / "tools").rglob("*.py"),
             root / "scheduler" / "tools.py",
         ]:
-            tree = ast.parse(path.read_text(), filename=str(path))
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if not isinstance(node, (ast.ClassDef, ast.FunctionDef)):
                     continue

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "approval-window",
+  "description": "Least-privilege capability for the dedicated approval window",
+  "windows": ["approval"],
+  "permissions": ["core:default"]
+}

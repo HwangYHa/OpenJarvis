@@ -63,6 +63,7 @@ class FileWriteTool(BaseTool):
                 "required": ["path", "content"],
             },
             category="filesystem",
+            requires_confirmation=True,
             required_capabilities=["file:write"],
         )
 
@@ -81,6 +82,15 @@ class FileWriteTool(BaseTool):
             return ToolResult(
                 tool_name="file_write",
                 content="No path provided.",
+                success=False,
+            )
+        if "<workspace>" in str(file_path).casefold():
+            return ToolResult(
+                tool_name="file_write",
+                content=(
+                    "Invalid path placeholder '<Workspace>'. Use a relative "
+                    "filename or the actual approved workspace path."
+                ),
                 success=False,
             )
 

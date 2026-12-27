@@ -7,6 +7,8 @@ import threading
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
+from openjarvis.security.personal import PolicyDenied
+
 # ``Request`` must be importable at *module* scope so that FastAPI can resolve
 # the stringized ``request: Request`` annotations on the OAuth endpoints below.
 # Because this module uses ``from __future__ import annotations``, every
@@ -17,6 +19,9 @@ from typing import TYPE_CHECKING, Any, Dict, Optional
 # /oauth/callback). Keep this import at top level. See issue #512.
 if TYPE_CHECKING:
     from starlette.requests import Request
+
+    from openjarvis.security.capabilities import CapabilityPolicy
+    from openjarvis.security.personal import EmergencyStop, OutboundNetworkPolicy
 else:
     try:
         from starlette.requests import Request
@@ -109,7 +114,12 @@ except ImportError:
     ConnectRequest = None  # type: ignore[assignment,misc]
 
 
-def create_connectors_router():
+def create_connectors_router(
+    *,
+    network_policy: OutboundNetworkPolicy | None = None,
+    capability_policy: CapabilityPolicy | None = None,
+    emergency_stop: EmergencyStop | None = None,
+):
     """Return an APIRouter with /connectors endpoints.
 
     Importing FastAPI inside the factory avoids a hard import-time
@@ -129,6 +139,8 @@ def create_connectors_router():
     from openjarvis.core.registry import ConnectorRegistry
 
     router = APIRouter(prefix="/v1/connectors", tags=["connectors"])
+    rss_instance = None
+    rss_scheduler = None
 
     # ------------------------------------------------------------------
     # Helpers
@@ -136,6 +148,16 @@ def create_connectors_router():
 
     def _get_or_create(connector_id: str) -> Any:
         """Return a cached connector instance, creating it if needed."""
+        nonlocal rss_instance
+        if connector_id == "news_rss":
+            # Keep the app's policy on its own instance, including background sync.
+            if rss_instance is None:
+                rss_instance = ConnectorRegistry.get(connector_id)(
+                    network_policy=network_policy,
+                    capability_policy=capability_policy,
+                    emergency_stop=emergency_stop,
+                )
+            return rss_instance
         if connector_id not in _instances:
             cls = ConnectorRegistry.get(connector_id)
             _instances[connector_id] = cls()
@@ -505,9 +527,68 @@ def create_connectors_router():
             "oauth_setup": oauth_setup,
         }
 
+    def _start_rss_sync(connector: Any) -> str:
+        _reject_pending_disconnect("news_rss")
+        return _start_sync("news_rss", connector.bind_run())
+
+    def _start_manual_rss_sync(connector: Any) -> None:
+        if _start_rss_sync(connector) != "started":
+            raise PolicyDenied("An RSS sync is already running")
+
+    def _schedule_rss(connector: Any) -> None:
+        nonlocal rss_scheduler
+        if rss_scheduler is None:
+            from openjarvis.connectors.scheduler import SyncScheduler
+
+            rss_scheduler = SyncScheduler(start_sync=_start_rss_sync)
+            rss_scheduler.add(connector)
+        rss_scheduler.start()
+
+    @router.on_event("shutdown")
+    def _stop_rss_scheduler() -> None:
+        if rss_instance is not None:
+            rss_instance.revoke_access()
+        if rss_scheduler is not None:
+            rss_scheduler.stop()
+
+    def _request_rss(
+        request: Request,
+        connector: Any,
+        *,
+        feeds: list[dict[str, Any]] | None = None,
+        scheduled: bool = False,
+    ) -> dict[str, Any]:
+        state = request.app.state
+        manager = getattr(state, "approval_manager", None)
+        registry = getattr(state, "approval_execution_registry", None)
+        if (
+            manager is None or registry is None or capability_policy is None
+            or getattr(state, "approval_ui_sessions", None) is None
+        ):
+            raise HTTPException(503, "Trusted RSS approval is unavailable")
+        try:
+            approval_id = connector.request_access(
+                manager, registry, feeds=feeds, scheduled=scheduled,
+                start_sync=_start_manual_rss_sync, start_scheduler=_schedule_rss,
+            )
+        except PolicyDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
+        except (ValueError, OSError) as exc:
+            raise HTTPException(
+                400, "Use valid HTTP(S) feeds in the RSS settings",
+            ) from exc
+        return {
+            "connector_id": "news_rss",
+            "connected": connector.is_connected(),
+            "status": "pending_approval",
+            "approval_id": approval_id,
+        }
+
     @router.post("/{connector_id}/connect")
     @_serialized_async
-    async def connect_connector(connector_id: str, req: ConnectRequest):
+    async def connect_connector(
+        connector_id: str, req: ConnectRequest, request: Request,
+    ):
         """Connect a connector using the supplied credentials."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -517,6 +598,16 @@ def create_connectors_router():
             )
         _reject_pending_disconnect(connector_id)
         instance = _get_or_create(connector_id)
+
+        if connector_id == "news_rss":
+            config = req.config or {}
+            feeds = config.get("feeds")
+            if not isinstance(feeds, list) or not feeds:
+                raise HTTPException(400, "At least one RSS feed URL is required")
+            return _request_rss(
+                request, instance, feeds=feeds,
+                scheduled=config.get("scheduled") is True,
+            )
 
         try:
             auth_type = getattr(instance, "auth_type", "unknown")
@@ -606,14 +697,6 @@ def create_connectors_router():
                     )
                 instance.configure(api_key=req.token, location=location)
 
-            elif connector_id == "news_rss":
-                feeds = (req.config or {}).get("feeds")
-                if not isinstance(feeds, list):
-                    raise HTTPException(
-                        status_code=400, detail="At least one RSS feed URL is required"
-                    )
-                instance.configure(feeds)
-
             else:
                 # Generic: try to store token or credentials if the instance
                 # exposes the relevant attributes.
@@ -684,6 +767,8 @@ def create_connectors_router():
         # state underneath a still-running writer.
         try:
             instance.disconnect()
+            if connector_id == "news_rss":
+                _stop_rss_scheduler()
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
@@ -884,7 +969,7 @@ def create_connectors_router():
 
     @router.post("/{connector_id}/sync")
     @_serialized_sync
-    def trigger_sync(connector_id: str) -> Dict[str, Any]:
+    def trigger_sync(connector_id: str, request: Request) -> Dict[str, Any]:
         """Trigger a sync in the background and return immediately."""
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
@@ -899,6 +984,8 @@ def create_connectors_router():
                 status_code=400,
                 detail=f"Connector '{connector_id}' is not connected",
             )
+        if connector_id == "news_rss":
+            return _request_rss(request, inst)
         status = _start_sync(connector_id, inst)
         return {"connector_id": connector_id, "status": status}
 

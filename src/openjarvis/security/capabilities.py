@@ -43,6 +43,22 @@ class Capability(str, Enum):
     TOOL_INVOKE = "tool:invoke"
     SCHEDULE_CREATE = "schedule:create"
     SYSTEM_ADMIN = "system:admin"
+    LOCAL_INFERENCE = "local:inference"
+    INTERNET_SEARCH = "internet:search"
+    WEB_READ = "web:read"
+    WEB_WRITE = "web:write"
+    FILE_DELETE = "file:delete"
+    SHELL_EXECUTE = "shell:execute"
+    PROCESS_LAUNCH = "process:launch"
+    SCREEN_CAPTURE = "screen:capture"
+    COMPUTER_CONTROL = "computer:control"
+    MCP_CONNECT = "mcp:connect"
+    EXTERNAL_API = "external:api"
+    SECRET_ACCESS = "secret:access"
+    SYSTEM_MODIFY = "system:modify"
+    SCHEDULE_TASK = "schedule:task"
+    DATA_EXPORT = "data:export"
+    IOT_CONTROL = "iot:control"
 
 
 @dataclass(slots=True)

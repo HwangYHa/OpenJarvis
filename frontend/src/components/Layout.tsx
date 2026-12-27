@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate } from 'react-router';
-import { ApprovalBell } from './ApprovalBell';
+import { ApprovalBell, SecurityApprovalsButton } from './ApprovalBell';
 import { Sidebar } from './Sidebar/Sidebar';
 import { SystemPulse } from './SystemPulse';
 import { useAppStore } from '../lib/store';
@@ -28,7 +28,10 @@ export function Layout() {
     <div className="flex flex-col h-full w-full overflow-hidden relative" style={{ paddingTop: '3px' }}>
       <div className="hud-backdrop" aria-hidden="true" />
       <SystemPulse apiReachable={apiReachable} />
-      <ApprovalBell />
+      <div className="relative z-40 flex shrink-0 items-center justify-end gap-2 px-3 py-1">
+        <SecurityApprovalsButton />
+        <ApprovalBell />
+      </div>
 
       {/* Health check banner */}
       {apiReachable === false && (

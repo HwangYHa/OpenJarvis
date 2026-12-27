@@ -26,6 +26,9 @@ def _make_config(*, enabled: bool = True, caps_enabled: bool = False) -> JarvisC
     cfg = JarvisConfig()
     cfg.security = SecurityConfig(
         enabled=enabled,
+        # Guardrail unit tests use a non-model MagicMock; Local-Only routing
+        # itself is covered separately with allowed local models.
+        local_only=False,
         secret_scanner=True,
         pii_scanner=True,
         mode="warn",

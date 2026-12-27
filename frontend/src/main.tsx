@@ -4,9 +4,13 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { SecurityApprovalsButton } from './components/ApprovalBell';
+import { SecureApprovalPanel } from './components/SecureApprovalPanel';
+import { Toaster } from './components/ui/sonner';
 import App from './App';
-import { initApiBase } from './lib/api';
+import { initApiBase, isTauri } from './lib/api';
 import { initAnalytics } from './lib/analytics';
+import { isSecurityApprovalWindow } from './lib/approval-bridge';
 import './index.css';
 
 function applyTheme() {
@@ -26,21 +30,39 @@ function applyTheme() {
 
 applyTheme();
 
-// Fetch the API base URL from the Tauri backend before rendering.
-// This ensures JARVIS_PORT is defined in one place (the Rust backend).
-// In non-Tauri environments this is a no-op.
-initApiBase().finally(() => {
-  // Kick off analytics init in the background — it's never awaited so
-  // a slow/failed identity fetch never delays UI render.
-  void initAnalytics();
-
-  createRoot(document.getElementById('root')!).render(
+const root = createRoot(document.getElementById('root')!);
+if (isTauri() && isSecurityApprovalWindow()) {
+  // This WebView uses only approval IPC. It needs neither the chat API base
+  // nor the main application's setup, routing, or analytics initialization.
+  root.render(
     <StrictMode>
       <ErrorBoundary>
-        <BrowserRouter>
-          <App />
-        </BrowserRouter>
+        <SecureApprovalPanel />
       </ErrorBoundary>
     </StrictMode>,
   );
-});
+} else {
+  if (isTauri()) {
+    root.render(
+      <header className="flex items-center justify-end gap-3 p-3">
+        <span role="status" className="text-sm opacity-70">Connecting to Desktop…</span>
+        <SecurityApprovalsButton />
+        <Toaster position="bottom-right" />
+      </header>,
+    );
+  }
+
+  // Resolve the backend address before mounting any Chat API callers.
+  void initApiBase().finally(() => {
+    void initAnalytics();
+    root.render(
+      <StrictMode>
+        <ErrorBoundary>
+          <BrowserRouter>
+            <App />
+          </BrowserRouter>
+        </ErrorBoundary>
+      </StrictMode>,
+    );
+  });
+}

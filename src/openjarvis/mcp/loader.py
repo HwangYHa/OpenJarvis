@@ -36,6 +36,8 @@ def load_mcp_tools_from_config(
     *,
     allowed_names: Optional[set[str]] = None,
     config_dir: Optional[Path] = None,
+    network_policy: Any = None,
+    allow_external: bool = False,
 ) -> tuple[list["BaseTool"], list["MCPClient"]]:
     """Load tools from every server in ``mcp_cfg.servers``.
 
@@ -104,7 +106,12 @@ def load_mcp_tools_from_config(
             args = cfg.get("args", [])
 
             if url:
-                transport = StreamableHTTPTransport(url=url, token=token)
+                transport = StreamableHTTPTransport(
+                    url=url,
+                    token=token,
+                    network_policy=network_policy,
+                    allow_external=allow_external,
+                )
             elif command:
                 transport = StdioTransport(command=[command] + args)
             else:

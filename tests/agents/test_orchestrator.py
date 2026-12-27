@@ -12,6 +12,7 @@ from openjarvis.agents._stubs import AgentContext
 from openjarvis.agents.orchestrator import OrchestratorAgent
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import Conversation, Message, Role, ToolResult
+from openjarvis.security.personal import ApprovalExecutionRegistry, ApprovalManager
 from openjarvis.tools._stubs import BaseTool, ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -63,6 +64,32 @@ class _ThinkStub(BaseTool):
             content=params.get("thought", ""),
             success=True,
         )
+
+
+class _ApprovalWriteProbe(BaseTool):
+    tool_id = "approval_write_probe"
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name=self.tool_id,
+            description="Write a harmless test file.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+            requires_confirmation=True,
+        )
+
+    def execute(self, **params) -> ToolResult:
+        from pathlib import Path
+
+        Path(params["path"]).write_text(params["content"], encoding="utf-8")
+        return ToolResult(tool_name=self.tool_id, content="written")
 
 
 def _make_engine_no_tools(content: str = "Final answer.") -> MagicMock:
@@ -188,6 +215,35 @@ class TestOrchestratorAgent:
         assert len(result.tool_results) == 1
         assert result.tool_results[0].tool_name == "calculator"
         assert result.tool_results[0].content == "4"
+
+    def test_pending_approval_stops_before_model_can_claim_success(self, tmp_path):
+        target = tmp_path / "approval-test.txt"
+        engine = _make_engine_with_tool_call(
+            tool_name="approval_write_probe",
+            arguments=(
+                '{"path":"' + str(target).replace("\\", "\\\\")
+                + '","content":"safe"}'
+            ),
+            final_content="The file was created.",
+        )
+        approvals = ApprovalManager()
+        registry = ApprovalExecutionRegistry()
+        agent = OrchestratorAgent(
+            engine,
+            "test-model",
+            tools=[_ApprovalWriteProbe()],
+        )
+        agent._executor._approval_manager = approvals
+        agent._executor._approval_requested_callback = (
+            lambda approval, call: registry.register(approval.id, agent._executor, call)
+        )
+
+        result = agent.run("Create the test file")
+
+        assert result.metadata["execution_state"] == "pending_approval"
+        assert "has not been executed" in result.content
+        assert not target.exists()
+        assert engine.generate.call_count == 1
 
     def test_multiple_tool_calls_same_turn(self):
         engine = _make_engine_multi_tool()

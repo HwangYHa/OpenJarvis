@@ -8,26 +8,44 @@ functions for easy mocking in tests.
 from __future__ import annotations
 
 import http.client
-import ipaddress
 import json
+import logging
 import socket
+import sqlite3
+import threading
+import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
-from urllib.parse import urljoin, urlparse
+from typing import Any, Dict, Iterator, List, NoReturn, Optional
+from urllib.parse import urlparse
 
 import httpx
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
-from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.core.types import ToolResult
+from openjarvis.security.audit import AuditLogger
+from openjarvis.security.capabilities import Capability, CapabilityPolicy
+from openjarvis.security.personal import (
+    ApprovalExecutionRegistry,
+    ApprovalManager,
+    EmergencyStop,
+    OutboundNetworkPolicy,
+    PolicyDenied,
+)
 
 _DEFAULT_CONFIG_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "news_rss.json")
-_MAX_REDIRECTS = 5
 _MAX_FEED_BYTES = 10 * 1024 * 1024
+_SCHEDULE_APPROVAL_SECONDS = 24 * 3600
+_SCHEDULER_ID = "rss:scheduler"
+_WEB_READ = Capability.WEB_READ.value
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -42,76 +60,36 @@ class _FeedTarget:
     addresses: tuple[str, ...]
 
 
-def _resolve_host_addresses(hostname: str, port: int) -> tuple[str, ...]:
-    """Resolve once, reject every non-global answer, and return pinned IPs."""
-    from openjarvis.security.ssrf import is_private_ip
-
+def _feed_hostname(url: str) -> str:
     try:
-        results = socket.getaddrinfo(
-            hostname,
-            port,
-            socket.AF_UNSPEC,
-            socket.SOCK_STREAM,
-        )
-    except socket.gaierror as exc:
-        raise ValueError(
-            f"RSS feed hostname could not be resolved: {hostname}"
-        ) from exc
-
-    addresses: list[str] = []
-    for _family, _type, _proto, _canonname, sockaddr in results:
-        raw_ip = sockaddr[0].split("%", 1)[0]
-        try:
-            address = ipaddress.ip_address(raw_ip)
-        except ValueError as exc:
-            raise ValueError(f"RSS feed resolved to an invalid IP: {raw_ip}") from exc
-        # ``is_global`` closes gaps outside the project's original RFC1918
-        # list (CGNAT, benchmarking, documentation, and other special ranges).
-        if not address.is_global or is_private_ip(str(address)):
-            raise ValueError(f"RSS feed resolved to a non-public IP: {address}")
-        normalized = str(address)
-        if normalized not in addresses:
-            addresses.append(normalized)
-
-    if not addresses:
-        raise ValueError(f"RSS feed hostname returned no addresses: {hostname}")
-    return tuple(addresses)
-
-
-def _validate_feed_url(url: str) -> _FeedTarget:
-    """Reject malformed/private targets and pin the addresses just checked."""
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ValueError("Each RSS feed must be an http(s) URL")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("RSS feed URLs must not contain user credentials")
-    hostname = parsed.hostname
-    if not hostname:
-        raise ValueError("Each RSS feed must include a hostname")
-    try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    except ValueError as exc:
-        raise ValueError("RSS feed URL contains an invalid port") from exc
-
-    from openjarvis.security.ssrf import check_ssrf
-
-    error = check_ssrf(url)
-    if error:
-        raise ValueError(f"RSS feed URL is not allowed: {error}")
-
-    # IDNA is used consistently for DNS, HTTP Host, TLS SNI, and certificate
-    # verification. IP literals are already ASCII and remain unchanged.
-    try:
-        ipaddress.ip_address(hostname)
-        connection_hostname = hostname
+        return (urlparse(url).hostname or "").encode("idna").decode("ascii").lower()
     except ValueError:
-        try:
-            connection_hostname = hostname.encode("idna").decode("ascii")
-        except UnicodeError as exc:
-            raise ValueError("RSS feed hostname is not valid IDNA") from exc
+        return ""  # The broker handles and audits malformed URLs.
 
-    addresses = _resolve_host_addresses(connection_hostname, port)
+
+def _validate_feed_url(
+    url: str,
+    policy: OutboundNetworkPolicy,
+    *,
+    configured_host: str,
+    audit_source: str,
+    allow_external: bool,
+) -> _FeedTarget:
+    """Use the broker's verified IPs for the actual connection."""
+    try:
+        addresses = policy.validate(
+            url,
+            capability=_WEB_READ,
+            allow_external=allow_external,
+            configured_host=configured_host,
+            audit_source=audit_source,
+        )
+    except PolicyDenied as exc:
+        raise ValueError(f"RSS feed URL is not allowed: {exc}") from exc
+    parsed = urlparse(url)
+    connection_hostname = _feed_hostname(url)
     default_port = 443 if parsed.scheme == "https" else 80
+    port = parsed.port or default_port
     displayed_host = (
         f"[{connection_hostname}]"
         if ":" in connection_hostname
@@ -161,7 +139,7 @@ class _PinnedHTTPSConnection(_PinnedConnectionMixin, http.client.HTTPSConnection
     pass
 
 
-def _request_feed(url: str, target: _FeedTarget) -> httpx.Response:
+def _request_feed(url: str, target: _FeedTarget, *, timeout: float) -> httpx.Response:
     """GET *url* using only the already-validated addresses in *target*."""
     request = httpx.Request("GET", url)
     last_error: Exception | None = None
@@ -176,7 +154,7 @@ def _request_feed(url: str, target: _FeedTarget) -> httpx.Response:
             target.hostname,
             target.port,
             pinned_ip=address,
-            timeout=30.0,
+            timeout=timeout,
         )
         try:
             connection.request(
@@ -213,21 +191,24 @@ def _request_feed(url: str, target: _FeedTarget) -> httpx.Response:
     ) from last_error
 
 
-def _fetch_feed(url: str) -> str:
-    """Download feed XML while validating every redirect target."""
-    current_url = url
-    for _ in range(_MAX_REDIRECTS + 1):
-        target = _validate_feed_url(current_url)
-        resp = _request_feed(current_url, target)
-        if resp.status_code not in {301, 302, 303, 307, 308}:
-            resp.raise_for_status()
-            return resp.text
-        location = resp.headers.get("location", "")
-        if not location:
-            resp.raise_for_status()
-            return resp.text
-        current_url = urljoin(current_url, location)
-    raise ValueError(f"RSS feed exceeded {_MAX_REDIRECTS} redirects")
+def _fetch_feed(
+    url: str, *, policy: OutboundNetworkPolicy, check_approval: Callable[[], None],
+) -> str:
+    """Download the exact approved URL using the policy's pinned addresses."""
+    check_approval()
+    target = _validate_feed_url(
+        url, policy, configured_host=_feed_hostname(url),
+        audit_source="news_rss.fetch", allow_external=True,
+    )
+    check_approval()
+    resp = _request_feed(url, target, timeout=policy.request_timeout)
+    if resp.status_code in {301, 302, 303, 307, 308}:
+        policy.record_decision(
+            "news_rss.fetch", _WEB_READ, "denied", "redirect_not_approved",
+        )
+        raise ValueError("Register and approve the final RSS URL before fetching it")
+    resp.raise_for_status()
+    return resp.text
 
 
 def _parse_rss_items(xml_text: str, max_items: int = 5) -> List[Dict[str, str]]:
@@ -286,6 +267,57 @@ def _parse_pub_date(date_str: str) -> Optional[datetime]:
         return None
 
 
+@dataclass(frozen=True)
+class _RSSFeed:
+    name: str
+    url: str = field(repr=False)
+    host: str
+
+
+@dataclass(frozen=True)
+class _RSSGrant:
+    feeds: tuple[_RSSFeed, ...]
+    user_id: str
+    generation: int
+    revision: bytes | None = field(repr=False)
+    expires_at: float
+    scheduled: bool
+
+
+class _ApprovedRSSSync(BaseConnector):
+    """Feed sync restricted to one approved grant or the scheduler's lease."""
+
+    connector_id = "news_rss"
+    display_name = "News / RSS"
+    auth_type = "local"
+
+    def __init__(
+        self, connector: NewsRSSConnector, grant: _RSSGrant | None = None
+    ) -> None:
+        self._connector = connector
+        self._grant = grant
+
+    def is_connected(self) -> bool:
+        return self._connector.is_connected()
+
+    def disconnect(self) -> None:
+        self._connector.disconnect()
+
+    def sync_status(self) -> SyncStatus:
+        return self._connector.sync_status()
+
+    def sync(self, *, since=None, cursor=None) -> Iterator[Document]:
+        grant = self._grant or self._connector._schedule_grant
+        yield from self._connector._sync_approved(grant, since)
+
+    def bind_run(self) -> _ApprovedRSSSync:
+        grant = self._grant or self._connector._schedule_grant
+        with self._connector._policy() as policy:
+            return _ApprovedRSSSync(
+                self._connector, self._connector._require_grant(grant, policy)
+            )
+
+
 @ConnectorRegistry.register("news_rss")
 class NewsRSSConnector(BaseConnector):
     """Aggregate headlines from configured RSS/Atom feeds."""
@@ -294,31 +326,214 @@ class NewsRSSConnector(BaseConnector):
     display_name = "News / RSS"
     auth_type = "local"
 
-    def __init__(self, *, config_path: str = _DEFAULT_CONFIG_PATH) -> None:
+    def __init__(
+        self,
+        *,
+        config_path: str = _DEFAULT_CONFIG_PATH,
+        network_policy: OutboundNetworkPolicy | None = None,
+        capability_policy: CapabilityPolicy | None = None,
+        emergency_stop: EmergencyStop | None = None,
+    ) -> None:
         self._config_path = Path(config_path)
         self._status = SyncStatus()
+        self._network_policy = network_policy
+        self._capability_policy = capability_policy
+        self._emergency_stop = emergency_stop
+        self._lock = threading.RLock()
+        self._generation = 0
+        self._schedule_grant: _RSSGrant | None = None
+        if emergency_stop is not None:
+            emergency_stop.on_stop(self.revoke_access)
+
+    @contextmanager
+    def _policy(self) -> Iterator[OutboundNetworkPolicy]:
+        if self._network_policy is not None:
+            yield self._network_policy
+            return
+        security = load_config().security
+        try:
+            audit = AuditLogger(db_path=security.audit_log_path)
+        except (OSError, sqlite3.Error):
+            logger.warning("RSS outbound audit database is unavailable")
+            audit = None
+        try:
+            yield OutboundNetworkPolicy.from_config(security, audit_logger=audit)
+        finally:
+            if audit is not None:
+                audit.close()
 
     def _load_config(self) -> List[Dict[str, str]]:
         """Load feed list from disk."""
         data = json.loads(self._config_path.read_text(encoding="utf-8"))
         return data.get("feeds", [])
 
-    def configure(self, feeds: List[Dict[str, Any]]) -> None:
-        """Validate and persist RSS feed configuration from the connect UI."""
-        normalized: List[Dict[str, str]] = []
+    @staticmethod
+    def _normalize(feeds: List[Dict[str, Any]]) -> tuple[_RSSFeed, ...]:
+        normalized = []
         for feed in feeds:
             if not isinstance(feed, dict):
-                continue
+                raise ValueError("Each RSS feed must have a URL")
             url = str(feed.get("url", "")).strip()
-            _validate_feed_url(url)
-            parsed = urlparse(url)
-            name = str(feed.get("name", "")).strip() or parsed.netloc
-            normalized.append({"name": name, "url": url})
+            try:
+                parsed = urlparse(url)
+                host = _feed_hostname(url)
+                if (
+                    parsed.scheme not in {"http", "https"} or not host
+                    or parsed.username is not None or parsed.password is not None
+                    or parsed.port == 0 or parsed.fragment
+                    or any(char in url for char in "\r\n\t\\")
+                ):
+                    raise ValueError
+            except ValueError:
+                raise ValueError(
+                    "Use a valid HTTP(S) RSS URL without credentials or a fragment"
+                ) from None
+            name = str(feed.get("name", "")).strip() or host
+            normalized.append(_RSSFeed(name, url, host))
         if not normalized:
             raise ValueError("At least one RSS feed URL is required")
+        return tuple(normalized)
+
+    def _revision(self) -> bytes | None:
+        try:
+            return self._config_path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def revoke_access(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._schedule_grant = None
+
+    @staticmethod
+    def _deny(policy: OutboundNetworkPolicy, source: str, reason: str) -> NoReturn:
+        policy.record_decision(source, _WEB_READ, "denied", reason)
+        raise PolicyDenied(f"RSS access denied ({reason})")
+
+    def _check_caller(
+        self, policy: OutboundNetworkPolicy, source: str, user_id: str,
+        feeds: tuple[_RSSFeed, ...], *, scheduled: bool = False,
+    ) -> None:
+        if self._emergency_stop is not None:
+            try:
+                self._emergency_stop.check()
+            except PolicyDenied:
+                self._deny(policy, source, "emergency_stop")
+        actors = (user_id, _SCHEDULER_ID) if scheduled else (user_id,)
+        if self._capability_policy is None or not user_id or not all(
+            self._capability_policy.check(actor, _WEB_READ, feed.host)
+            for actor in actors
+            for feed in feeds
+        ):
+            self._deny(policy, source, "web_read_denied")
+
+    def request_access(
+        self,
+        manager: ApprovalManager,
+        registry: ApprovalExecutionRegistry,
+        *,
+        feeds: List[Dict[str, Any]] | None = None,
+        scheduled: bool = False,
+        start_sync: Callable[[BaseConnector], None],
+        start_scheduler: Callable[[BaseConnector], None],
+    ) -> str:
+        """Publish a proposal without DNS, writes, or network authorization."""
+        registering = feeds is not None
+        scheduled = scheduled and registering
+        if registering:
+            action = "rss_register_scheduled" if scheduled else "rss_register"
+            reason = (
+                "Register these feed URLs and allow hourly sync for 24 hours."
+                if scheduled else "Register these feed URLs."
+            )
+        else:
+            action = "rss_sync_manual"
+            reason = "Read the currently configured feeds once."
+        with self._lock:
+            revision = self._revision()
+            snapshot = self._normalize(feeds if registering else self._load_config())
+            generation = self._generation
+        arguments = {
+            "feeds": [
+                {"url": feed.url, "host": feed.host, "name": feed.name}
+                for feed in snapshot
+            ],
+            "scheduled": scheduled,
+        }
+        origins = (urlparse(feed.url) for feed in snapshot)
+        target = ", ".join(dict.fromkeys(
+            f"{origin.scheme}://{origin.netloc}" for origin in origins
+        ))
+
+        def before_publish(approval) -> None:
+            def resume(user_id: str) -> ToolResult:
+                manager.consume(approval.id, action, arguments)
+                grant = _RSSGrant(
+                    snapshot, user_id, generation, revision, approval.expires_at, False,
+                )
+                if registering:
+                    self._save_approved(grant, scheduled=scheduled)
+                    if scheduled:
+                        start_scheduler(_ApprovedRSSSync(self))
+                else:
+                    with self._policy() as policy:
+                        self._check_grant(grant, policy, "news_rss.manual")
+                    start_sync(_ApprovedRSSSync(self, grant))
+                return ToolResult(tool_name=action, content="RSS request accepted")
+
+            registry.prune_expired()
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason=reason, target=target,
+            before_publish=before_publish,
+        ).id
+
+    def _check_grant(
+        self, grant: _RSSGrant, policy: OutboundNetworkPolicy, source: str,
+    ) -> None:
+        with self._lock:
+            if grant.expires_at <= time.monotonic():
+                self._deny(policy, source, "approval_expired")
+            if (
+                grant.generation != self._generation
+                or grant.revision != self._revision()
+            ):
+                self._deny(policy, source, "feed_configuration_changed")
+            self._check_caller(
+                policy, source, grant.user_id, grant.feeds, scheduled=grant.scheduled,
+            )
+
+    def _save_approved(self, grant: _RSSGrant, *, scheduled: bool) -> None:
         from openjarvis.security.file_utils import secure_write_json
 
-        secure_write_json(self._config_path, {"feeds": normalized})
+        with self._lock, self._policy() as policy:
+            source = "news_rss.configure"
+            self._check_grant(grant, policy, source)
+            if scheduled:
+                self._check_caller(
+                    policy, source, grant.user_id, grant.feeds, scheduled=True,
+                )
+            try:
+                for feed in grant.feeds:
+                    _validate_feed_url(
+                        feed.url, policy, configured_host=feed.host,
+                        audit_source=source, allow_external=True,
+                    )
+            except ValueError as exc:
+                raise PolicyDenied(str(exc)) from exc
+            self._check_grant(grant, policy, source)
+            secure_write_json(self._config_path, {"feeds": [
+                {"name": feed.name, "url": feed.url} for feed in grant.feeds
+            ]})
+            self.revoke_access()
+            if scheduled:
+                self._schedule_grant = _RSSGrant(
+                    grant.feeds, grant.user_id, self._generation, self._revision(),
+                    time.monotonic() + _SCHEDULE_APPROVAL_SECONDS, True,
+                )
 
     def is_connected(self) -> bool:
         if not self._config_path.exists():
@@ -330,23 +545,46 @@ class NewsRSSConnector(BaseConnector):
             return False
 
     def disconnect(self) -> None:
-        if self._config_path.exists():
-            self._config_path.unlink()
+        with self._lock:
+            self.revoke_access()
+            self._config_path.unlink(missing_ok=True)
 
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:
-        """Yield Documents for recent items across all configured feeds."""
-        feeds = self._load_config()
+        """Direct and legacy scheduler calls have no approval authority."""
+        with self._policy() as policy:
+            self._deny(policy, "news_rss.fetch", "approval_required")
 
+    def _sync_approved(
+        self, grant: _RSSGrant | None, since: Optional[datetime],
+    ) -> Iterator[Document]:
+        with self._policy() as policy:
+            grant = self._require_grant(grant, policy)
+            source = "news_rss.scheduled" if grant.scheduled else "news_rss.manual"
+
+            def check() -> None:
+                self._check_grant(grant, policy, source)
+
+            yield from self._sync_feeds(grant.feeds, since, policy, check)
+
+    def _require_grant(
+        self, grant: _RSSGrant | None, policy: OutboundNetworkPolicy,
+    ) -> _RSSGrant:
+        if grant is None:
+            self._deny(policy, "news_rss.scheduled", "approval_required")
+        source = "news_rss.scheduled" if grant.scheduled else "news_rss.manual"
+        self._check_grant(grant, policy, source)
+        return grant
+
+    def _sync_feeds(
+        self, feeds: tuple[_RSSFeed, ...], since: Optional[datetime],
+        policy: OutboundNetworkPolicy, check: Callable[[], None],
+    ) -> Iterator[Document]:
         for feed in feeds:
-            feed_name = feed.get("name", "Unknown Feed")
-            feed_url = feed.get("url", "")
-            if not feed_url:
-                continue
-
+            feed_name = feed.name
             try:
-                xml_text = _fetch_feed(feed_url)
+                xml_text = _fetch_feed(feed.url, policy=policy, check_approval=check)
             except (httpx.HTTPError, ValueError):
                 continue
 

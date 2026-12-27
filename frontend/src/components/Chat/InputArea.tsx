@@ -3,7 +3,8 @@ import { Send, Square, Paperclip, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
 import { streamChat, streamResearch } from '../../lib/sse';
-import { fetchSavings } from '../../lib/api';
+import { fetchSavings, isTauri } from '../../lib/api';
+import { openApprovalWindow } from '../../lib/approval-bridge';
 import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
@@ -222,6 +223,7 @@ export function InputArea() {
     abortRef.current = controller;
 
     let accumulatedContent = '';
+    let approvalWindowRequested = false;
     let usage: TokenUsage | undefined;
     let complexity: { score: number; tier: string; suggested_max_tokens: number } | undefined;
     let audioMeta: { url: string } | undefined;
@@ -427,6 +429,38 @@ export function InputArea() {
               activeToolCalls: [...toolCalls],
             });
             updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
+          } catch {}
+        } else if (eventName === 'execution_status') {
+          try {
+            const data = JSON.parse(sseEvent.data);
+            const state = typeof data?.state === 'string' ? data.state : 'unknown';
+            const labels: Record<string, string> = {
+              pending_approval: 'Waiting for your approval...',
+              approved: 'Approved; preparing execution...',
+              executing: 'Executing approved action...',
+              succeeded: 'Action completed.',
+              failed: 'Action failed.',
+              denied: 'Action denied.',
+              cancelled: 'Action cancelled.',
+              expired: 'Approval expired.',
+              blocked: 'Action blocked by policy.',
+              not_executed: 'Action was not executed.',
+            };
+            setStreamState({ phase: labels[state] ?? `Action status: ${state}` });
+            const approvalId = typeof data?.approval_id === 'string'
+              && /^[a-f0-9]{32}$/.test(data.approval_id) ? data.approval_id : null;
+            if (state === 'pending_approval' && approvalId && isTauri() && !approvalWindowRequested) {
+              approvalWindowRequested = true;
+              void openApprovalWindow().catch((error: unknown) => {
+                toast.error('Could not open Security approvals', {
+                  description: String(error),
+                });
+              });
+            }
+            useAppStore.getState().addLogEntry({
+              timestamp: Date.now(), level: 'info', category: 'tool',
+              message: `Server action status: ${state}${approvalId ? ` (${approvalId})` : ''}`,
+            });
           } catch {}
         } else {
           try {

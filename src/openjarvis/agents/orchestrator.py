@@ -435,6 +435,34 @@ class OrchestratorAgent(ToolUsingAgent):
         total_prompt_tokens = 0
         total_completion_tokens = 0
 
+        def _approval_result(tool_result: ToolResult, turn: int) -> AgentResult | None:
+            """Return authoritative approval outcomes without re-prompting."""
+            approval_id = tool_result.metadata.get("approval_id")
+            if tool_result.metadata.get("pending") and approval_id:
+                state = "pending_approval"
+                content = (
+                    "The requested action has not been executed. It is waiting "
+                    "for explicit user approval in the Security approvals window."
+                )
+            elif tool_result.metadata.get("approval_registration_failed"):
+                state = "failed"
+                content = tool_result.content
+            else:
+                return None
+            self._emit_turn_end(turns=turn)
+            return AgentResult(
+                content=content,
+                tool_results=all_tool_results,
+                turns=turn,
+                metadata={
+                    "execution_state": state,
+                    "approval_id": approval_id,
+                    "prompt_tokens": total_prompt_tokens,
+                    "completion_tokens": total_completion_tokens,
+                    "total_tokens": total_prompt_tokens + total_completion_tokens,
+                },
+            )
+
         for _turn in range(self._max_turns):
             turns += 1
 
@@ -542,6 +570,8 @@ class OrchestratorAgent(ToolUsingAgent):
                             name=tc.name,
                         )
                     )
+                    if approval_result := _approval_result(tool_result, turns):
+                        return approval_result
             else:
                 # Sequential execution
                 for tc in tool_calls:
@@ -594,6 +624,8 @@ class OrchestratorAgent(ToolUsingAgent):
                             name=tc.name,
                         )
                     )
+                    if approval_result := _approval_result(tool_result, turns):
+                        return approval_result
 
         # Max turns exceeded
         final_content = self._strip_think_tags(content) if content else ""
