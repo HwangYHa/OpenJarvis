@@ -19,7 +19,7 @@ pytest.importorskip("fastapi", reason="fastapi required for server route tests")
 class _FakeAppState:
     """Minimal app_state substitute with dynamic attributes."""
 
-    pass
+    outbound_network_policy = MagicMock()
 
 
 def _make_config(*, enabled: bool = True, servers_json: str = "[]") -> MagicMock:
