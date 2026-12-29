@@ -298,7 +298,7 @@ class StreamableHTTPTransport(MCPTransport):
         from urllib.parse import urlparse
 
         parsed = urlparse(self._url)
-        return f"{parsed.scheme}://{parsed.netloc}"
+        return f"{parsed.scheme}://{parsed.netloc.rsplit('@', 1)[-1]}"
 
     def _build_headers(self) -> dict:
         """Build common request headers.
@@ -346,12 +346,12 @@ class StreamableHTTPTransport(MCPTransport):
             response.raise_for_status()
         except httpx.ConnectError as exc:
             raise RuntimeError(
-                f"Failed to connect to MCP server at {self._safe_url()}: {exc}"
-            ) from exc
+                f"Failed to connect to MCP server at {self._safe_url()}"
+            ) from None
         except httpx.TimeoutException as exc:
             raise RuntimeError(
-                f"Timeout communicating with MCP server at {self._safe_url()}: {exc}"
-            ) from exc
+                f"Timeout communicating with MCP server at {self._safe_url()}"
+            ) from None
         except httpx.HTTPStatusError as exc:
             raise RuntimeError(
                 f"MCP server at {self._safe_url()} returned HTTP "
