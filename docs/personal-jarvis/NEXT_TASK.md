@@ -196,3 +196,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 
 - `security.capabilities.policy_path`가 가리키는 정책의 `agents` 목록에서 `desktop`에 승인할 피드 호스트를 `pattern`으로 하는 `web:read`를 부여한다. 시간당 예약이 필요한 경우 같은 호스트에 대해 `rss:scheduler`에도 `web:read`를 부여한다. 기존 정책 항목에 필요한 부여만 합친다.
 - Desktop의 Data Sources에서 피드 등록 또는 Sync Now를 요청하고, 표시된 ID를 Security approvals에서 확인한다. 예약은 등록 시 24시간 옵션을 명시적으로 선택한다. Backend 재시작이나 만료 이후에는 피드를 재승인한다.
+
+2026-12-29 추가: 동적 MCP 정책 누락 기본 거부의 Windows 회귀 50건과 Ruff가 통과했고, 커밋 `56e4d316`을 동기화했다. 다음 MCP 전송 오류의 자격증명 제거 회귀를 Windows에서 검증한다. 외부 MCP 승인 재개에서는 서버 설정과 도구 호출 범위를 별도로 바인딩해야 한다.
