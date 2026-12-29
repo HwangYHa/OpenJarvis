@@ -140,6 +140,72 @@ def test_custom_retriever_rate_limit_prevents_http_post(monkeypatch):
     )
 
 
+def test_custom_retriever_grant_still_requires_approval_bridge(monkeypatch):
+    import requests
+
+    from openjarvis.agents.hybrid.skillorchestra import tools as tools_module
+    from openjarvis.security.personal import OutboundNetworkPolicy
+
+    policy = CapabilityPolicy(default_deny=True)
+    policy.grant("skill-runtime", "network:fetch")
+    agent = _agent(policy, _Limiter(), EventBus(record_history=True))
+    audit = MagicMock()
+    agent._network_policy = OutboundNetworkPolicy(audit_logger=audit)
+    monkeypatch.setattr(
+        tools_module,
+        "call_alias",
+        MagicMock(return_value=("<query>private query contents</query>", 1, 1, 0.0)),
+    )
+    post = MagicMock()
+    monkeypatch.setattr(requests, "post", post)
+
+    result = run_search(
+        agent,
+        ModelSpec("search-1", "model", "anthropic", "cloud"),
+        context_str="context",
+        problem="problem",
+        retriever_url="https://retriever.example",
+    )
+
+    assert "approval bridge unavailable" in result["search_results_data"][0]
+    post.assert_not_called()
+    audit.log.assert_called_once()
+    event = audit.log.call_args.args[0]
+    assert "approval_bridge_unavailable" in event.content_preview
+    assert "private query contents" not in event.content_preview
+
+
+def test_standalone_retriever_keeps_existing_post_contract(monkeypatch):
+    import requests
+
+    from openjarvis.agents.hybrid.skillorchestra import tools as tools_module
+
+    agent = _agent(None, _Limiter(), EventBus(record_history=True))
+    monkeypatch.setattr(
+        tools_module,
+        "call_alias",
+        MagicMock(return_value=("<query>long enough query</query>", 1, 1, 0.0)),
+    )
+    post = MagicMock()
+    post.return_value.json.return_value = [[{"document": {"content": "source"}}]]
+    monkeypatch.setattr(requests, "post", post)
+
+    result = run_search(
+        agent,
+        ModelSpec("search-1", "model", "anthropic", "cloud"),
+        context_str="context",
+        problem="problem",
+        retriever_url="https://retriever.example",
+    )
+
+    assert result["search_results_data"] == ["source"]
+    post.assert_called_once_with(
+        "https://retriever.example/retrieve",
+        json={"queries": ["long enough query"], "topk": 150, "return_scores": True},
+        timeout=120,
+    )
+
+
 def test_default_provider_search_denial_prevents_provider_call(monkeypatch):
     from openjarvis.agents.hybrid.skillorchestra import tools as tools_module
 

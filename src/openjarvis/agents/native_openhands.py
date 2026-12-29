@@ -106,12 +106,22 @@ class NativeOpenHandsAgent(ToolUsingAgent):
             return text, False
         url = url_match.group(0).rstrip(".,;)")
         try:
+            from openjarvis.security.personal import OutboundNetworkPolicy
             from openjarvis.security.runtime import execute_secured_tool
             from openjarvis.tools.web_search import WebSearchTool
 
             executor = self._executor
+            policy = getattr(executor, "_network_policy", None)
+            if policy is None and (
+                getattr(executor, "_capability_policy", None) is not None
+                or getattr(executor, "_approval_manager", None) is not None
+            ):
+                # An implicit prefetch has no trusted Desktop continuation.
+                # Keep the normal capability/rate gate, but fail closed even
+                # when the agent has a broad network:fetch grant.
+                policy = OutboundNetworkPolicy()
             result = execute_secured_tool(
-                WebSearchTool(),
+                WebSearchTool(network_policy=policy),
                 {"query": url},
                 bus=getattr(executor, "_bus", None),
                 capability_policy=getattr(executor, "_capability_policy", None),

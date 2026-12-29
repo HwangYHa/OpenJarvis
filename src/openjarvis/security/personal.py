@@ -9,6 +9,7 @@ runtime from :func:`openjarvis.security.setup_security` and use its broker.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import logging
@@ -21,7 +22,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 logger = logging.getLogger(__name__)
 
@@ -165,8 +166,10 @@ class OutboundNetworkPolicy:
         if capability not in {
             "internet:search",
             "web:read",
+            "web:write",
             "external:api",
             "mcp:connect",
+            "connector:oauth",
         }:
             raise _OutboundDenied("unknown_capability", "Unknown outbound capability")
         if self.local_only and capability == "external:api":
@@ -182,7 +185,7 @@ class OutboundNetworkPolicy:
         allowlist = self.search_allowlist
         if not allowlist and configured_host is not None:
             allowlist = frozenset({configured_host})
-        if allowlist and host not in allowlist:
+        if not allowlist or host not in allowlist:
             raise _OutboundDenied("host_not_allowlisted", "Host is not allowlisted")
         return self._resolve_public_addresses(host, port)
 
@@ -222,30 +225,111 @@ class OutboundNetworkPolicy:
         *,
         capability: str,
         allow_external: bool = False,
+        configured_host: str | None = None,
+        audit_source: str = "",
         **kwargs: Any,
     ) -> Any:
-        """Perform a bounded request, validating each redirect target."""
+        """Connect to a policy-verified IP without proxy or a second DNS lookup.
+
+        OAuth token endpoints should never redirect credentials. A redirect is
+        rejected before its destination can receive headers or form fields.
+        """
         import httpx
 
-        self.validate(url, capability=capability, allow_external=allow_external)
+        params = kwargs.pop("params", None)
+        if params:
+            parsed_url = urlsplit(url)
+            query = parse_qsl(parsed_url.query, keep_blank_values=True)
+            query.extend(params.items() if isinstance(params, dict) else params)
+            url = urlunsplit(parsed_url._replace(query=urlencode(query, doseq=True)))
+        addresses = self.validate(
+            url,
+            capability=capability,
+            allow_external=allow_external,
+            configured_host=configured_host,
+            audit_source=audit_source,
+        )
+        if not addresses:
+            raise PolicyDenied(
+                "Pinned outbound transport requires a public destination"
+            )
         timeout = kwargs.pop("timeout", self.request_timeout)
-        max_redirects = int(kwargs.pop("max_redirects", 3))
-        current = url
-        with httpx.Client(
-            timeout=timeout, follow_redirects=False, trust_env=False
-        ) as client:
-            for _ in range(max_redirects + 1):
-                response = client.request(method, current, **kwargs)
-                if response.status_code not in {301, 302, 303, 307, 308}:
-                    return response
-                location = response.headers.get("location")
-                if not location:
-                    return response
-                current = urljoin(current, location)
-                self.validate(
-                    current, capability=capability, allow_external=allow_external
+        data = kwargs.pop("data", None)
+        json_body = kwargs.pop("json", None)
+        headers = dict(kwargs.pop("headers", {}) or {})
+        if kwargs:
+            raise TypeError(
+                f"Unsupported outbound request options: {', '.join(kwargs)}"
+            )
+        if data is not None and json_body is not None:
+            raise TypeError("data and json cannot be combined")
+        if json_body is not None:
+            body = json.dumps(json_body, separators=(",", ":")).encode("utf-8")
+            headers.setdefault("Content-Type", "application/json")
+        elif data is not None:
+            body = urlencode(data).encode("utf-8") if isinstance(data, dict) else data
+            headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        else:
+            body = None
+        parsed = urlsplit(url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        request = httpx.Request(method, url)
+        last_error: OSError | None = None
+        for address in addresses:
+            connection_cls = (
+                _PinnedHTTPSConnection if parsed.scheme == "https"
+                else _PinnedHTTPConnection
+            )
+            connection = connection_cls(host, port, pinned_ip=address, timeout=timeout)
+            try:
+                connection.request(method, target, body=body, headers=headers)
+                response = connection.getresponse()
+                content = response.read(10 * 1024 * 1024 + 1)
+                if len(content) > 10 * 1024 * 1024:
+                    raise PolicyDenied("Outbound response exceeded size limit")
+                if response.status in {301, 302, 303, 307, 308}:
+                    if audit_source:
+                        self.record_decision(
+                            audit_source, capability, "denied", "redirect_not_approved"
+                        )
+                    raise PolicyDenied("Outbound redirect is not approved")
+                return httpx.Response(
+                    response.status, headers=response.getheaders(),
+                    content=content, request=request,
                 )
-            raise PolicyDenied("Redirect limit exceeded")
+            except PolicyDenied:
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                last_error = exc
+            finally:
+                connection.close()
+        raise httpx.RequestError(
+            "Verified outbound connection failed", request=request
+        ) from last_error
+
+
+class _PinnedConnectionMixin:
+    def __init__(self, host: str, port: int, *, pinned_ip: str, **kwargs: Any) -> None:
+        self._pinned_ip = pinned_ip
+        super().__init__(host, port, **kwargs)
+        self._create_connection = self._create_pinned_connection
+
+    def _create_pinned_connection(self, address, timeout, source_address):
+        return socket.create_connection(
+            (self._pinned_ip, address[1]), timeout, source_address
+        )
+
+
+class _PinnedHTTPConnection(_PinnedConnectionMixin, http.client.HTTPConnection):
+    pass
+
+
+class _PinnedHTTPSConnection(_PinnedConnectionMixin, http.client.HTTPSConnection):
+    pass
 
 
 @dataclass(frozen=True, slots=True)

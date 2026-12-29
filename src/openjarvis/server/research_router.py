@@ -382,6 +382,7 @@ async def _stream_research(
     active_engine_key: str = "",
     active_model: str = "",
     request_model: str = "",
+    network_policy: Any = None,
 ) -> AsyncGenerator[str, None]:
     """Drive ResearchAgent on a worker thread; yield SSE frames as they land.
 
@@ -414,7 +415,10 @@ async def _stream_research(
         # is cheap (SQLite open + HTTP keepalive) and avoids state leaks
         # between concurrent requests.
         store = KnowledgeStore()
-        embedder = OllamaEmbedder()
+        embedder = (
+            OllamaEmbedder(network_policy=network_policy)
+            if network_policy is not None else OllamaEmbedder()
+        )
         if not embedder.is_available():
             logger.warning(
                 "research: Ollama embedder unavailable; BM25-only retrieval."
@@ -580,6 +584,8 @@ async def research(req: ResearchRequest, request: Request) -> StreamingResponse:
     active_engine_key = str(getattr(request.app.state, "engine_name", "") or "")
     if active_engine is not None and not active_engine_key:
         active_engine_key = str(getattr(active_engine, "engine_id", "") or "")
+    policy = getattr(request.app.state, "outbound_network_policy", None)
+    policy_kwargs = {"network_policy": policy} if policy is not None else {}
     return StreamingResponse(
         _stream_research(
             req.query,
@@ -587,6 +593,7 @@ async def research(req: ResearchRequest, request: Request) -> StreamingResponse:
             active_engine_key=active_engine_key,
             active_model=active_model,
             request_model=req.model or "",
+            **policy_kwargs,
         ),
         media_type="text/event-stream",
         headers={

@@ -5,34 +5,69 @@ Uses OAuth2 tokens via the shared Google OAuth helper module.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
+from urllib.parse import quote
 
 import httpx
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
-from openjarvis.connectors.google_auth import call_with_refresh
+from openjarvis.connectors.google_auth import call_with_refresh, oauth_refresh_options
 from openjarvis.connectors.oauth import load_tokens, resolve_google_credentials
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.security.personal import PolicyDenied
 
 _TASKS_API_BASE = "https://tasks.googleapis.com/tasks/v1"
 _DEFAULT_CREDENTIALS_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "google_tasks.json")
 
 
 def _tasks_api_get(
-    token: str, endpoint: str, params: Optional[Dict[str, str]] = None
+    token: str, endpoint: str, params: Optional[Dict[str, str]] = None,
+    *, network_policy: Any = None,
 ) -> Dict[str, Any]:
     """Call a Google Tasks API v1 endpoint."""
-    resp = httpx.get(
-        f"{_TASKS_API_BASE}/{endpoint}",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params or {},
-        timeout=30.0,
-    )
+    url = f"{_TASKS_API_BASE}/{endpoint}"
+    if network_policy is None:
+        resp = httpx.get(
+            url, headers={"Authorization": f"Bearer {token}"},
+            params=params or {}, timeout=30.0,
+        )
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="tasks.googleapis.com", audit_source="google_tasks.read",
+            headers={"Authorization": f"Bearer {token}"},
+            params=params or {}, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
+
+
+@dataclass(frozen=True)
+class _ReadGrant:
+    user_id: str
+    credentials_hash: str
+    expires_at: float
+
+
+class _ApprovedTasksSync:
+    """Bind one approved Tasks read to the background worker."""
+
+    def __init__(self, connector: GoogleTasksConnector, grant: _ReadGrant) -> None:
+        self._connector = connector
+        self._grant = grant
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector, name)
+
+    def sync(self, *, since=None, cursor=None) -> Iterator[Document]:
+        yield from self._connector._sync_core(self._grant, since=since, cursor=cursor)
 
 
 @ConnectorRegistry.register("google_tasks")
@@ -68,12 +103,105 @@ class GoogleTasksConnector(BaseConnector):
         if self._credentials_path.exists():
             self._credentials_path.unlink()
 
+    def _credentials_hash(self) -> str:
+        tokens = load_tokens(str(self._credentials_path)) or {}
+        if not tokens.get("client_id") or not tokens.get("refresh_token"):
+            raise PolicyDenied("Tasks account requires approved OAuth credentials")
+        bound = json.dumps(
+            [tokens["client_id"], tokens["refresh_token"]], separators=(",", ":"),
+        )
+        return hashlib.sha256(bound.encode()).hexdigest()
+
+    def request_sync(self, manager: Any, registry: Any, start_sync: Any) -> str:
+        """Register a server-side continuation before listing the approval."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Tasks sync has no network policy")
+        identity = self._credentials_hash()
+        action = "tasks_sync_manual"
+        arguments = {"connector": self.connector_id, "credentials_hash": identity}
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                self._check_read_grant(
+                    _ReadGrant(user_id, identity, approval.expires_at)
+                )
+                manager.consume(approval.id, action, arguments)
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                status = start_sync(_ApprovedTasksSync(self, grant))
+                return ToolResult(
+                    tool_name=action, content="Tasks sync queued",
+                    success=status == "started",
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason="Read Google Tasks once.",
+            target="https://tasks.googleapis.com",
+            before_publish=before_publish,
+        ).id
+
+    def _check_read_grant(self, grant: _ReadGrant) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        caps = getattr(self, "_oauth_capability_policy", None)
+        stop = getattr(self, "_oauth_emergency_stop", None)
+        if policy is None or caps is None or stop is None:
+            raise PolicyDenied("Protected Tasks sync is unavailable")
+        try:
+            stop.check()
+        except PolicyDenied:
+            policy.record_decision(
+                "google_tasks.read", "web:read", "denied", "emergency_stop",
+            )
+            raise
+        if grant.expires_at <= time.monotonic():
+            policy.record_decision(
+                "google_tasks.read", "web:read", "denied", "approval_expired",
+            )
+            raise PolicyDenied("Tasks read approval expired")
+        if grant.credentials_hash != self._credentials_hash():
+            policy.record_decision(
+                "google_tasks.read", "web:read", "denied", "account_changed",
+            )
+            raise PolicyDenied("Tasks account changed after approval")
+        if not caps.check(grant.user_id, "web:read", "tasks.googleapis.com"):
+            policy.record_decision(
+                "google_tasks.read", "web:read", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Tasks web read capability is required")
+
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:
+        yield from self._sync_core(None, since=since, cursor=cursor)
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None,
+    ) -> Iterator[Document]:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None and grant is None:
+            policy.record_decision(
+                "google_tasks.read", "web:read", "denied", "approval_required",
+            )
+            raise PolicyDenied("Tasks sync requires trusted desktop approval")
+
+        def fetch(token, endpoint, params=None):
+            if policy is None:
+                return _tasks_api_get(token, endpoint, params=params)
+            self._check_read_grant(grant)
+            return _tasks_api_get(
+                token, endpoint, params=params, network_policy=policy,
+            )
+
         # call_with_refresh handles the access-token read + one-shot 401 retry.
         task_lists = call_with_refresh(
-            _tasks_api_get, str(self._credentials_path), "users/@me/lists"
+            fetch, str(self._credentials_path), "users/@me/lists",
+            **oauth_refresh_options(self),
         )
 
         for tl in task_lists.get("items", []):
@@ -92,10 +220,11 @@ class GoogleTasksConnector(BaseConnector):
                 params["updatedMin"] = cutoff.isoformat() + "Z"
 
             tasks = call_with_refresh(
-                _tasks_api_get,
+                fetch,
                 str(self._credentials_path),
-                f"lists/{tl_id}/tasks",
+                f"lists/{quote(str(tl_id), safe='')}/tasks",
                 params=params,
+                **oauth_refresh_options(self),
             )
 
             for task in tasks.get("items", []):

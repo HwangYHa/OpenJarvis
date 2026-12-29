@@ -537,6 +537,23 @@ def create_app(
         network_policy = OutboundNetworkPolicy.from_config(
             config.security, audit_logger=audit_logger,
         )
+    app.state.outbound_network_policy = network_policy
+    if network_policy is not None and agent is not None:
+        agent._network_policy = network_policy
+    # The app-owned registry is the only place that can resume a trusted web
+    # approval. A protected tool with no registry remains fail-closed.
+    if network_policy is not None and agent_executor is not None:
+        agent_executor._network_policy = network_policy
+        web_tool = getattr(agent_executor, "_tools", {}).get("web_search")
+        if web_tool is not None:
+            from openjarvis.tools.web_search import WebSearchTool
+
+            if isinstance(web_tool, WebSearchTool):
+                web_tool._network_policy = network_policy
+                web_tool._capability_policy = capability_policy
+                web_tool._emergency_stop = emergency_stop
+                web_tool._approval_manager = app.state.approval_manager
+                web_tool._approval_registry = app.state.approval_execution_registry
     app.include_router(create_connectors_router(
         network_policy=network_policy,
         capability_policy=capability_policy,

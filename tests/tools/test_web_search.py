@@ -32,6 +32,16 @@ def _no_ambient_firecrawl_key(monkeypatch):
 
 
 class TestWebSearchTool:
+    def test_contents_failure_does_not_log_url_query(self, caplog):
+        import httpx
+
+        tool = WebSearchTool(engine="youcom", youcom_api_key="test-key")
+        url = "https://example.com/page?token=private-value"
+        with patch.object(httpx, "post", side_effect=httpx.ConnectError("offline")):
+            assert tool._youcom_extract(url) is None
+        assert "private-value" not in caplog.text
+        assert "example.com/page" not in caplog.text
+
     @pytest.fixture
     def duckduckgo_results(self, monkeypatch):
         """Keep fallback tests independent of network access and DDG limits."""

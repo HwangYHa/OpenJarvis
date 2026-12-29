@@ -273,6 +273,7 @@ class StreamableHTTPTransport(MCPTransport):
         request_timeout: float = 60.0,
         network_policy: Any = None,
         allow_external: bool = False,
+        configured_host: Optional[str] = None,
     ) -> None:
         import httpx
 
@@ -280,6 +281,7 @@ class StreamableHTTPTransport(MCPTransport):
         self._token = token
         self._network_policy = network_policy
         self._allow_external = allow_external
+        self._configured_host = configured_host
         self._session_id: Optional[str] = None
         self._client = httpx.Client(
             timeout=httpx.Timeout(
@@ -324,17 +326,23 @@ class StreamableHTTPTransport(MCPTransport):
 
         headers = self._build_headers()
         try:
-            if self._network_policy is not None:
-                self._network_policy.validate(
+            if self._network_policy is None:
+                response = self._client.post(
+                    self._url,
+                    json=request.to_dict(),
+                    headers=headers,
+                )
+            else:
+                response = self._network_policy.request(
+                    "POST",
                     self._url,
                     capability="mcp:connect",
                     allow_external=self._allow_external,
+                    configured_host=self._configured_host,
+                    audit_source="mcp.transport",
+                    json=request.to_dict(),
+                    headers=headers,
                 )
-            response = self._client.post(
-                self._url,
-                json=request.to_dict(),
-                headers=headers,
-            )
             response.raise_for_status()
         except httpx.ConnectError as exc:
             raise RuntimeError(

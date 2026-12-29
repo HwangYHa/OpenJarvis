@@ -13,7 +13,8 @@ so ingestion never fails because a sidecar service is down.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Any, List, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -22,6 +23,7 @@ from openjarvis.core.ollama_host import (
     normalize_ollama_host,
     ollama_host_from_env,
 )
+from openjarvis.security.personal import PolicyDenied
 
 # numpy is imported lazily inside the functions that use it (not at module
 # load). The CLI imports this module eagerly via the deep-research command
@@ -57,11 +59,39 @@ class OllamaEmbedder:
         model: str = DEFAULT_EMBED_MODEL,
         host: Optional[str] = None,
         timeout: float = 30.0,
+        network_policy: Any = None,
     ) -> None:
         self._model = model
         self._host = normalize_ollama_host(host or "") or ollama_host_from_env()
         self._timeout = timeout
+        self._network_policy = network_policy
         self._dim: Optional[int] = None
+
+    def _local_request(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Keep protected embedding traffic on the configured loopback endpoint."""
+        host = self._host
+        if self._network_policy is not None and urlsplit(host).hostname == "localhost":
+            # The default alias is equivalent to the configured 127.0.0.1 endpoint.
+            host = host.replace("localhost", "127.0.0.1", 1)
+        url = f"{host}{path}"
+        if self._network_policy is None:
+            return getattr(requests, method.lower())(url, **kwargs)
+        self._network_policy.validate(
+            url, capability="local:inference", audit_source="connector.embedding",
+        )
+        # Session ignores HTTP(S)_PROXY and rejects provider-controlled redirects.
+        with requests.Session() as session:
+            session.trust_env = False
+            response = getattr(session, method.lower())(
+                url, allow_redirects=False, **kwargs,
+            )
+        if 300 <= response.status_code < 400:
+            self._network_policy.record_decision(
+                "connector.embedding", "local:inference", "denied",
+                "redirect_not_approved",
+            )
+            raise PolicyDenied("Ollama embedding redirect is not approved")
+        return response
 
     # ------------------------------------------------------------------
     # Identity / capability checks
@@ -80,9 +110,9 @@ class OllamaEmbedder:
     def is_available(self) -> bool:
         """Return True iff the daemon answers and the model is installed."""
         try:
-            resp = requests.get(f"{self._host}/api/tags", timeout=2.0)
+            resp = self._local_request("GET", "/api/tags", timeout=2.0)
             resp.raise_for_status()
-        except requests.RequestException:
+        except (requests.RequestException, PolicyDenied):
             return False
 
         try:
@@ -102,14 +132,14 @@ class OllamaEmbedder:
         if not text or not text.strip():
             return None
         try:
-            resp = requests.post(
-                f"{self._host}/api/embeddings",
+            resp = self._local_request(
+                "POST", "/api/embeddings",
                 json={"model": self._model, "prompt": text},
                 timeout=self._timeout,
             )
             resp.raise_for_status()
             payload = resp.json()
-        except requests.RequestException as exc:
+        except (requests.RequestException, PolicyDenied) as exc:
             logger.warning("OllamaEmbedder.embed: request failed (%s)", exc)
             return None
         except ValueError as exc:
@@ -146,7 +176,7 @@ class OllamaEmbedder:
         return [self.embed(t) for t in texts]
 
 
-def default_embedder() -> Optional[OllamaEmbedder]:
+def default_embedder(*, network_policy: Any = None) -> Optional[OllamaEmbedder]:
     """Return an ``OllamaEmbedder`` if the daemon and default model are up.
 
     Ingestion call sites use this so chunks get embedded whenever an embedder
@@ -155,7 +185,7 @@ def default_embedder() -> Optional[OllamaEmbedder]:
     stay in step: if this returns ``None`` at ingest, ``_vector_recall`` finds
     no rows to score either way.
     """
-    embedder = OllamaEmbedder()
+    embedder = OllamaEmbedder(network_policy=network_policy)
     return embedder if embedder.is_available() else None
 
 

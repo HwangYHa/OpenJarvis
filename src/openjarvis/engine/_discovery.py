@@ -64,11 +64,24 @@ def _make_engine(key: str, config: JarvisConfig) -> InferenceEngine:
         )
 
     host_attr = _HOST_MAP.get(key)
+    engine = None
     if host_attr is not None:
         host = getattr(config.engine, host_attr, None)
         if host:
-            return cls(host=host)
-    return cls()
+            engine = cls(host=host)
+    if engine is None:
+        engine = cls()
+    if key == "ollama" and getattr(config.security, "local_only", False):
+        from openjarvis.engine.ollama import OllamaEngine
+
+        if isinstance(engine, OllamaEngine):
+            engine.enable_local_only()
+    if key in {"vllm", "lmstudio"} and getattr(config.security, "local_only", False):
+        from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
+
+        if isinstance(engine, _OpenAICompatibleEngine):
+            engine.enable_local_only()
+    return engine
 
 
 def _maybe_register_mining_sidecar_engine() -> None:

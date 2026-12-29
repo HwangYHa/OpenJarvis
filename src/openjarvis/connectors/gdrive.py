@@ -7,13 +7,18 @@ to make them trivially mockable in tests.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import quote
 
 import httpx
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
-from openjarvis.connectors.google_auth import call_with_refresh
+from openjarvis.connectors.google_auth import call_with_refresh, oauth_refresh_options
 from openjarvis.connectors.oauth import (
     GOOGLE_ALL_SCOPES,
     build_google_auth_url,
@@ -24,6 +29,7 @@ from openjarvis.connectors.oauth import (
 )
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.security.personal import PolicyDenied
 from openjarvis.tools._stubs import ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -50,6 +56,7 @@ def _gdrive_api_list_files(
     token: str,
     *,
     page_token: Optional[str] = None,
+    network_policy: Any = None,
 ) -> Dict[str, Any]:
     """Call the Drive ``files.list`` endpoint.
 
@@ -75,17 +82,23 @@ def _gdrive_api_list_files(
     if page_token:
         params["pageToken"] = page_token
 
-    resp = httpx.get(
-        f"{_GDRIVE_API_BASE}/files",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params,
-        timeout=30.0,
-    )
+    url = f"{_GDRIVE_API_BASE}/files"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.get(url, headers=headers, params=params, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="www.googleapis.com", audit_source="gdrive.read",
+            headers=headers, params=params, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
 
 
-def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
+def _gdrive_api_export(
+    token: str, file_id: str, mime_type: str, *, network_policy: Any = None,
+) -> str:
     """Export a Google Workspace file as plain text or CSV.
 
     Parameters
@@ -102,12 +115,18 @@ def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
     str
         Exported file content as a string.
     """
-    resp = httpx.get(
-        f"{_GDRIVE_API_BASE}/files/{file_id}/export",
-        headers={"Authorization": f"Bearer {token}"},
-        params={"mimeType": mime_type},
-        timeout=60.0,
-    )
+    url = f"{_GDRIVE_API_BASE}/files/{quote(file_id, safe='')}/export"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.get(
+            url, headers=headers, params={"mimeType": mime_type}, timeout=60.0,
+        )
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="www.googleapis.com", audit_source="gdrive.read",
+            headers=headers, params={"mimeType": mime_type}, timeout=60.0,
+        )
     resp.raise_for_status()
     return resp.text
 
@@ -115,6 +134,27 @@ def _gdrive_api_export(token: str, file_id: str, mime_type: str) -> str:
 # ---------------------------------------------------------------------------
 # GDriveConnector
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ReadGrant:
+    user_id: str
+    credentials_hash: str
+    expires_at: float
+
+
+class _ApprovedDriveSync:
+    """Pass the approved identity into this one background sync."""
+
+    def __init__(self, connector: GDriveConnector, grant: _ReadGrant) -> None:
+        self._connector = connector
+        self._grant = grant
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector, name)
+
+    def sync(self, *, since=None, cursor=None) -> Iterator[Document]:
+        yield from self._connector._sync_core(self._grant, since=since, cursor=cursor)
 
 
 @ConnectorRegistry.register("gdrive")
@@ -207,6 +247,75 @@ class GDriveConnector(BaseConnector):
             # Raw token or auth code
             save_tokens(self._credentials_path, {"token": code})
 
+    def _credentials_hash(self) -> str:
+        tokens = load_tokens(self._credentials_path) or {}
+        if not tokens.get("client_id") or not tokens.get("refresh_token"):
+            raise PolicyDenied("Drive account requires approved OAuth credentials")
+        bound = json.dumps(
+            [tokens["client_id"], tokens["refresh_token"]], separators=(",", ":"),
+        )
+        return hashlib.sha256(bound.encode()).hexdigest()
+
+    def request_sync(self, manager: Any, registry: Any, start_sync: Any) -> str:
+        """Publish the approval only after its server continuation exists."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Drive sync has no network policy")
+        identity = self._credentials_hash()
+        action = "gdrive_sync_manual"
+        arguments = {"connector": self.connector_id, "credentials_hash": identity}
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                self._check_read_grant(grant)
+                manager.consume(approval.id, action, arguments)
+                status = start_sync(_ApprovedDriveSync(self, grant))
+                return ToolResult(
+                    tool_name=action, content="Drive sync queued",
+                    success=status == "started",
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason="Read Google Drive files once.",
+            target="https://www.googleapis.com/drive/v3",
+            before_publish=before_publish,
+        ).id
+
+    def _check_read_grant(self, grant: _ReadGrant) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        caps = getattr(self, "_oauth_capability_policy", None)
+        stop = getattr(self, "_oauth_emergency_stop", None)
+        if policy is None or caps is None or stop is None:
+            raise PolicyDenied("Protected Drive sync is unavailable")
+        try:
+            stop.check()
+        except PolicyDenied:
+            policy.record_decision(
+                "gdrive.read", "web:read", "denied", "emergency_stop",
+            )
+            raise
+        if grant.expires_at <= time.monotonic():
+            policy.record_decision(
+                "gdrive.read", "web:read", "denied", "approval_expired",
+            )
+            raise PolicyDenied("Drive read approval expired")
+        if grant.credentials_hash != self._credentials_hash():
+            policy.record_decision(
+                "gdrive.read", "web:read", "denied", "account_changed",
+            )
+            raise PolicyDenied("Drive account changed after approval")
+        if not caps.check(grant.user_id, "web:read", "www.googleapis.com"):
+            policy.record_decision(
+                "gdrive.read", "web:read", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Drive web read capability is required")
+
     def sync(
         self,
         *,
@@ -226,6 +335,18 @@ class GDriveConnector(BaseConnector):
         cursor:
             ``nextPageToken`` from a previous sync to resume pagination.
         """
+        yield from self._sync_core(None, since=since, cursor=cursor)
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None,
+    ) -> Iterator[Document]:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None and grant is None:
+            policy.record_decision(
+                "gdrive.read", "web:read", "denied", "approval_required",
+            )
+            raise PolicyDenied("Drive sync requires trusted desktop approval")
         tokens = load_tokens(self._credentials_path)
         if not tokens:
             return
@@ -235,9 +356,26 @@ class GDriveConnector(BaseConnector):
         page_token: Optional[str] = cursor
         synced = 0
 
+        def list_files(token, *, page_token=None):
+            if policy is None:
+                return _gdrive_api_list_files(token, page_token=page_token)
+            self._check_read_grant(grant)
+            return _gdrive_api_list_files(
+                token, page_token=page_token, network_policy=policy,
+            )
+
+        def export_file(token, file_id, mime_type):
+            if policy is None:
+                return _gdrive_api_export(token, file_id, mime_type)
+            self._check_read_grant(grant)
+            return _gdrive_api_export(
+                token, file_id, mime_type, network_policy=policy,
+            )
+
         while True:
             list_resp = call_with_refresh(
-                _gdrive_api_list_files, self._credentials_path, page_token=page_token
+                list_files, self._credentials_path, page_token=page_token,
+                **oauth_refresh_options(self),
             )
             files: List[Dict[str, Any]] = list_resp.get("files", [])
 
@@ -259,11 +397,14 @@ class GDriveConnector(BaseConnector):
                 if export_mime is not None:
                     try:
                         content = call_with_refresh(
-                            _gdrive_api_export,
+                            export_file,
                             self._credentials_path,
                             file_id,
                             export_mime,
+                            **oauth_refresh_options(self),
                         )
+                    except PolicyDenied:
+                        raise
                     except Exception:  # noqa: BLE001
                         content = f"[File: {name}] ({mime_type})"
                 else:

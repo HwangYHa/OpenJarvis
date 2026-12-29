@@ -740,7 +740,19 @@ def _get_mcp_tools_locked(
         client = None
         try:
             if url:
-                transport = StreamableHTTPTransport(url=url, token=token)
+                network_policy = getattr(app_state, "outbound_network_policy", None)
+                if network_policy is None:
+                    logger.warning(
+                        "MCP HTTP server '%s' skipped: outbound policy unavailable",
+                        name,
+                    )
+                    continue
+                transport = StreamableHTTPTransport(
+                    url=url,
+                    token=token,
+                    network_policy=network_policy,
+                    allow_external=False,
+                )
             elif command:
                 transport = StdioTransport(command=[command] + args)
             else:

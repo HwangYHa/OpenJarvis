@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from openjarvis import __version__
 from openjarvis.core.registry import ToolRegistry
@@ -115,6 +116,9 @@ class WebSearchTool(BaseTool):
         serply_location: str | None = None,
         firecrawl_api_key: str | None = None,
         firecrawl_api_url: str | None = None,
+        network_policy: Any = None,
+        capability_policy: Any = None,
+        emergency_stop: Any = None,
     ):
         """Configure the search engine.
 
@@ -142,6 +146,12 @@ class WebSearchTool(BaseTool):
             self._firecrawl_api_url != FIRECRAWL_DEFAULT_API_URL
         )
         self._max_results = max_results
+        self._network_policy = network_policy
+        self._capability_policy = capability_policy
+        self._emergency_stop = emergency_stop
+        # The app installs these after creating its shared approval registry.
+        self._approval_manager: Any = None
+        self._approval_registry: Any = None
 
         requested = (engine or os.environ.get(ENGINE_ENV) or "auto").strip().lower()
         if requested not in ENGINES:
@@ -242,8 +252,6 @@ class WebSearchTool(BaseTool):
     @staticmethod
     def _fetch_url(url: str, max_chars: int = 6000) -> str:
         """Fetch a URL and return extracted text after checking each redirect."""
-        import re as _re
-
         import httpx
 
         url = WebSearchTool._normalize_url(url)
@@ -274,6 +282,13 @@ class WebSearchTool(BaseTool):
                 raise ValueError(
                     f"URL exceeded the maximum of {_MAX_FETCH_REDIRECTS} redirects"
                 )
+        return WebSearchTool._render_fetched_text(resp, url, max_chars)
+
+    @staticmethod
+    def _render_fetched_text(resp: Any, url: str, max_chars: int) -> str:
+        """Apply the same extraction contract to protected and legacy fetches."""
+        import re as _re
+
         content_type = resp.headers.get("content-type", "")
         if "application/pdf" in content_type:
             return (
@@ -397,9 +412,8 @@ class WebSearchTool(BaseTool):
             payload = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning(
-                "You.com Contents extraction failed for %s (%s); falling back to "
+                "You.com Contents extraction failed (%s); falling back to "
                 "local HTML extraction",
-                url,
                 type(exc).__name__,
             )
             return None
@@ -657,6 +671,9 @@ class WebSearchTool(BaseTool):
                 success=False,
             )
 
+        if self._network_policy is not None:
+            return self._request_protected_search(query, params)
+
         # If the query contains a URL, fetch it directly instead of searching
         url = self._extract_url(query) if not self._is_url(query) else query.strip()
         if url:
@@ -744,6 +761,264 @@ class WebSearchTool(BaseTool):
         )
         return self._duckduckgo_result(
             query, max_results, fallback_from=engine, reason=reason
+        )
+
+    def _request_protected_search(
+        self, query: str, params: dict[str, Any]
+    ) -> ToolResult:
+        """Publish a server-owned continuation; model arguments cannot approve it."""
+        from openjarvis.security.personal import PolicyDenied
+
+        manager = self._approval_manager
+        registry = self._approval_registry
+        if manager is None or registry is None or self._emergency_stop is None:
+            return ToolResult(
+                tool_name="web_search", content="Web approval is unavailable.",
+                success=False,
+            )
+        if not isinstance(query, str):
+            return ToolResult(
+                tool_name="web_search", content="Invalid search arguments.",
+                success=False,
+            )
+        url = self._extract_url(query)
+        if url:
+            return self._request_protected_url(query, url)
+        # Provider SDKs can bypass the pinned transport. No provider fallback
+        # is permitted under this policy until its destination is brokered.
+        engine = self._resolve_engine()
+        if engine not in {"youcom", "serply", "firecrawl"}:
+            self._network_policy.record_decision(
+                "web_search", "internet:search", "denied", "unsupported_path"
+            )
+            return ToolResult(
+                tool_name="web_search",
+                content="This web path is not available under the protected policy.",
+                success=False,
+            )
+        try:
+            count = int(params.get("max_results", self._max_results))
+        except (ValueError, TypeError):
+            count = 0
+        if count < 1 or count > 20 or not isinstance(query, str):
+            return ToolResult(
+                tool_name="web_search", content="Invalid search arguments.",
+                success=False,
+            )
+        method = "GET"
+        request_options: dict[str, Any]
+        if engine == "firecrawl":
+            # Configurable self-hosted endpoints may include URL credentials or
+            # private destinations. They need a separate broker contract.
+            if self._firecrawl_self_hosted:
+                self._network_policy.record_decision(
+                    "web_search.firecrawl", "internet:search", "denied",
+                    "custom_endpoint_unreviewed",
+                )
+                return ToolResult(
+                    tool_name="web_search",
+                    content="Custom Firecrawl endpoint is unavailable under policy.",
+                    success=False,
+                )
+            if not self._firecrawl_api_key:
+                return ToolResult(
+                    tool_name="web_search", content="Firecrawl API key is required.",
+                    success=False,
+                )
+            method = "POST"
+            endpoint = f"{FIRECRAWL_DEFAULT_API_URL}/v2/search"
+            host = "api.firecrawl.dev"
+            request_options = {
+                "json": {"query": query, "limit": count, "origin": FIRECRAWL_ORIGIN},
+                "headers": self._firecrawl_headers(),
+            }
+            reason = f"Search Firecrawl once for query: {query}"
+            display_target = endpoint
+        elif engine == "serply":
+            if not self._serply_api_key:
+                return ToolResult(
+                    tool_name="web_search", content="Serply API key is required.",
+                    success=False,
+                )
+            location = self._serply_location
+            if location and (
+                len(location) != 2
+                or not location.isascii()
+                or not location.isalpha()
+            ):
+                return ToolResult(
+                    tool_name="web_search", content="Invalid Serply location.",
+                    success=False,
+                )
+            endpoint = SERPLY_SEARCH_URL
+            host = "api.serply.io"
+            query_params = {"q": query, "num": count}
+            headers = {"Accept": "application/json", "X-Api-Key": self._serply_api_key}
+            if location:
+                headers["X-Proxy-Location"] = location
+            reason = f"Search Serply once (location: {location or 'default'})."
+            request_options = {"params": query_params, "headers": headers}
+            display_target = f"{endpoint}?{urlencode(query_params)}"
+        else:
+            endpoint, headers = self._youcom_request(bool(self._youcom_api_key))
+            host = "api.you.com"
+            query_params = {"query": query, "count": count}
+            reason = "Search You.com for this query once."
+            request_options = {"params": query_params, "headers": headers}
+            display_target = f"{endpoint}?{urlencode(query_params)}"
+        action = f"web_search_{engine}"
+        arguments = {"query": query, "max_results": count, "engine": engine}
+
+        def register(approval: Any) -> None:
+            def resume(user_id: str) -> ToolResult:
+                stop = self._emergency_stop
+                caps = self._capability_policy
+                policy = self._network_policy
+                stop.check()
+                if approval.expires_at <= time.monotonic():
+                    policy.record_decision(
+                        f"web_search.{engine}", "internet:search", "denied",
+                        "approval_expired",
+                    )
+                    raise PolicyDenied("Web approval expired")
+                if caps is None or not caps.check(
+                    user_id, "internet:search", host
+                ):
+                    policy.record_decision(
+                        f"web_search.{engine}", "internet:search", "denied",
+                        "capability_denied",
+                    )
+                    raise PolicyDenied("Search capability is required")
+                manager.consume(approval.id, action, arguments)
+                stop.check()
+                response = policy.request(
+                    method, endpoint, capability="internet:search",
+                    allow_external=True, configured_host=host,
+                    audit_source=f"web_search.{engine}",
+                    timeout=30.0, **request_options,
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if engine == "firecrawl":
+                    formatted, found = self._format_firecrawl_results(payload)
+                elif engine == "serply":
+                    formatted, found = self._format_serply_results(payload)
+                else:
+                    formatted, found = self._format_youcom_results(payload)
+                metadata: dict[str, Any] = {"num_results": found, "engine": engine}
+                if engine == "firecrawl" and isinstance(payload, dict):
+                    if "creditsUsed" in payload:
+                        metadata["credits"] = payload["creditsUsed"]
+                return ToolResult(
+                    tool_name="web_search", content=formatted or "No results found.",
+                    success=True,
+                    metadata=metadata,
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at
+            )
+
+        try:
+            self._emergency_stop.check()
+            approval = manager.request(
+                action, arguments, reason=reason,
+                target=display_target, before_publish=register,
+            )
+        except Exception:
+            return ToolResult(
+                tool_name="web_search", content="Unable to register web approval.",
+                success=False, metadata={"approval_registration_failed": True},
+            )
+        return ToolResult(
+            tool_name="web_search", content="Web search awaits user approval.",
+            success=False, metadata={"approval_id": approval.id, "pending": True},
+        )
+
+    def _request_protected_url(self, query: str, raw_url: str) -> ToolResult:
+        """Approve one exact URL; redirects require a new URL and approval."""
+        from openjarvis.security.personal import PolicyDenied
+
+        url = self._normalize_url(raw_url)
+        try:
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or len(url) > 8192
+            ):
+                raise ValueError("Invalid URL")
+            if parsed.port == 0:  # Also rejects malformed ports before approval.
+                raise ValueError("Invalid port")
+            host = parsed.hostname.encode("idna").decode("ascii").lower()
+        except (ValueError, UnicodeError):
+            self._network_policy.record_decision(
+                "web_search.url", "web:read", "denied", "invalid_url"
+            )
+            return ToolResult(
+                tool_name="web_search", content="Invalid URL for web reading.",
+                success=False,
+            )
+        manager = self._approval_manager
+        registry = self._approval_registry
+        action = "web_read_url"
+        arguments = {"query": query, "url": url}
+
+        def register(approval: Any) -> None:
+            def resume(user_id: str) -> ToolResult:
+                stop = self._emergency_stop
+                caps = self._capability_policy
+                policy = self._network_policy
+                stop.check()
+                if approval.expires_at <= time.monotonic():
+                    policy.record_decision(
+                        "web_search.url", "web:read", "denied", "approval_expired"
+                    )
+                    raise PolicyDenied("Web read approval expired")
+                if caps is None or not caps.check(user_id, "web:read", host):
+                    policy.record_decision(
+                        "web_search.url", "web:read", "denied", "capability_denied"
+                    )
+                    raise PolicyDenied("Web read capability is required")
+                manager.consume(approval.id, action, arguments)
+                stop.check()
+                response = policy.request(
+                    "GET", url, capability="web:read", allow_external=True,
+                    configured_host=host, audit_source="web_search.url",
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (compatible; OpenJarvis/1.0)"
+                    },
+                    timeout=30.0,
+                )
+                response.raise_for_status()
+                content = self._render_fetched_text(response, url, 6000)
+                return ToolResult(
+                    tool_name="web_search",
+                    content=content or "No content found at URL.",
+                    success=True,
+                    metadata={"url": url, "mode": "fetch", "extractor": "local"},
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at
+            )
+
+        try:
+            self._emergency_stop.check()
+            approval = manager.request(
+                action, arguments, reason="Read this exact URL once.",
+                target=url, before_publish=register,
+            )
+        except Exception:
+            return ToolResult(
+                tool_name="web_search", content="Unable to register web approval.",
+                success=False, metadata={"approval_registration_failed": True},
+            )
+        return ToolResult(
+            tool_name="web_search", content="Web URL read awaits user approval.",
+            success=False, metadata={"approval_id": approval.id, "pending": True},
         )
 
     def _tavily_search(self, query: str, max_results: int) -> ToolResult:

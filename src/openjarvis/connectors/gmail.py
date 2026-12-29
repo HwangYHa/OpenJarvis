@@ -9,19 +9,24 @@ from __future__ import annotations
 
 import base64
 import email.utils
+import hashlib
+import json
 import logging
 import random
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
 from openjarvis.connectors.google_auth import (
     GoogleAuthError,
+    oauth_refresh_options,
 )
 from openjarvis.connectors.google_auth import (
     call_with_refresh as _call_with_refresh,
@@ -37,6 +42,7 @@ from openjarvis.connectors.oauth import (
 )
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.security.personal import PolicyDenied
 from openjarvis.tools._stubs import ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -75,15 +81,27 @@ def _is_rate_limited(response: httpx.Response) -> bool:
     )
 
 
-def _gmail_get(url: str, token: str, params: Dict[str, str]) -> httpx.Response:
+def _gmail_get(
+    url: str, token: str, params: Dict[str, str], *,
+    network_policy: Any = None, guard: Any = None,
+) -> httpx.Response:
     """Retry idempotent Gmail reads with a bounded exponential quota backoff."""
     for attempt in range(6):
-        response = httpx.get(
-            url,
-            headers={"Authorization": f"Bearer {token}"},
-            params=params,
-            timeout=30.0,
-        )
+        if network_policy is None:
+            response = httpx.get(
+                url, headers={"Authorization": f"Bearer {token}"},
+                params=params, timeout=30.0,
+            )
+        else:
+            if guard is None:
+                raise PolicyDenied("Gmail read approval is required")
+            guard()
+            response = network_policy.request(
+                "GET", url, capability="web:read", allow_external=True,
+                configured_host="gmail.googleapis.com", audit_source="gmail.read",
+                headers={"Authorization": f"Bearer {token}"},
+                params=params, timeout=30.0,
+            )
         if not _is_rate_limited(response):
             return response
         if attempt == 5:
@@ -108,6 +126,8 @@ def _gmail_api_list_messages(
     *,
     page_token: Optional[str] = None,
     query: str = "",
+    network_policy: Any = None,
+    guard: Any = None,
 ) -> Dict[str, Any]:
     """Call the Gmail ``messages.list`` endpoint.
 
@@ -132,18 +152,31 @@ def _gmail_api_list_messages(
     if query:
         params["q"] = query
 
-    resp = _gmail_get(f"{_GMAIL_API_BASE}/messages", token, params)
+    if network_policy is None:
+        resp = _gmail_get(f"{_GMAIL_API_BASE}/messages", token, params)
+    else:
+        resp = _gmail_get(
+            f"{_GMAIL_API_BASE}/messages", token, params,
+            network_policy=network_policy, guard=guard,
+        )
     resp.raise_for_status()
     return resp.json()
 
 
-def _gmail_api_trash_message(token: str, msg_id: str) -> None:
+def _gmail_api_trash_message(
+    token: str, msg_id: str, *, network_policy: Any = None,
+) -> None:
     """Move a Gmail message to Trash via the ``messages.trash`` endpoint."""
-    resp = httpx.post(
-        f"{_GMAIL_API_BASE}/messages/{msg_id}/trash",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
-    )
+    url = f"{_GMAIL_API_BASE}/messages/{quote(msg_id, safe='')}/trash"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.post(url, headers=headers, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "POST", url, capability="web:write", allow_external=True,
+            configured_host="gmail.googleapis.com", audit_source="gmail.write",
+            headers=headers, timeout=30.0,
+        )
     resp.raise_for_status()
 
 
@@ -153,6 +186,7 @@ def _gmail_api_modify_message(
     *,
     add_labels: Optional[List[str]] = None,
     remove_labels: Optional[List[str]] = None,
+    network_policy: Any = None,
 ) -> None:
     """Modify labels on a Gmail message via the ``messages.modify`` endpoint."""
     body: Dict[str, Any] = {}
@@ -160,16 +194,22 @@ def _gmail_api_modify_message(
         body["addLabelIds"] = add_labels
     if remove_labels:
         body["removeLabelIds"] = remove_labels
-    resp = httpx.post(
-        f"{_GMAIL_API_BASE}/messages/{msg_id}/modify",
-        headers={"Authorization": f"Bearer {token}"},
-        json=body,
-        timeout=30.0,
-    )
+    url = f"{_GMAIL_API_BASE}/messages/{quote(msg_id, safe='')}/modify"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.post(url, headers=headers, json=body, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "POST", url, capability="web:write", allow_external=True,
+            configured_host="gmail.googleapis.com", audit_source="gmail.write",
+            headers=headers, json=body, timeout=30.0,
+        )
     resp.raise_for_status()
 
 
-def _gmail_api_get_message(token: str, msg_id: str) -> Dict[str, Any]:
+def _gmail_api_get_message(
+    token: str, msg_id: str, *, network_policy: Any = None, guard: Any = None,
+) -> Dict[str, Any]:
     """Fetch a single Gmail message by ID (``full`` format).
 
     Parameters
@@ -184,7 +224,14 @@ def _gmail_api_get_message(token: str, msg_id: str) -> Dict[str, Any]:
     dict
         Raw API response for the message resource.
     """
-    resp = _gmail_get(f"{_GMAIL_API_BASE}/messages/{msg_id}", token, {"format": "full"})
+    url = f"{_GMAIL_API_BASE}/messages/{quote(msg_id, safe='')}"
+    if network_policy is None:
+        resp = _gmail_get(url, token, {"format": "full"})
+    else:
+        resp = _gmail_get(
+            url, token, {"format": "full"},
+            network_policy=network_policy, guard=guard,
+        )
     resp.raise_for_status()
     return resp.json()
 
@@ -363,6 +410,27 @@ def _select_channel(label_ids: List[str]) -> Optional[str]:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _ReadGrant:
+    user_id: str
+    credentials_hash: str
+    expires_at: float
+
+
+class _ApprovedGmailSync:
+    """Carry one approved mailbox read into its background worker."""
+
+    def __init__(self, connector: GmailConnector, grant: _ReadGrant) -> None:
+        self._connector = connector
+        self._grant = grant
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector, name)
+
+    def sync(self, *, since=None, cursor=None) -> Iterator[Document]:
+        yield from self._connector._sync_core(self._grant, since=since, cursor=cursor)
+
+
 @ConnectorRegistry.register("gmail")
 class GmailConnector(BaseConnector):
     """Connector that syncs emails from Gmail via the REST API.
@@ -426,6 +494,160 @@ class GmailConnector(BaseConnector):
         """
         save_tokens(self._credentials_path, {"token": code})
 
+    def _credentials_hash(self) -> str:
+        tokens = load_tokens(self._credentials_path) or {}
+        if not tokens.get("client_id") or not tokens.get("refresh_token"):
+            raise PolicyDenied("Gmail account requires approved OAuth credentials")
+        bound = json.dumps(
+            [tokens["client_id"], tokens["refresh_token"]], separators=(",", ":"),
+        )
+        return hashlib.sha256(bound.encode()).hexdigest()
+
+    def request_sync(self, manager: Any, registry: Any, start_sync: Any) -> str:
+        """Publish mailbox read only after its trusted continuation exists."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Gmail sync has no network policy")
+        identity = self._credentials_hash()
+        action = "gmail_sync_manual"
+        arguments = {"connector": self.connector_id, "credentials_hash": identity}
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                self._check_read_grant(grant)
+                manager.consume(approval.id, action, arguments)
+                status = start_sync(_ApprovedGmailSync(self, grant))
+                return ToolResult(
+                    tool_name=action, content="Gmail sync queued",
+                    success=status == "started",
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason="Read Gmail messages once.",
+            target="https://gmail.googleapis.com/gmail/v1/users/me/messages",
+            before_publish=before_publish,
+        ).id
+
+    def _check_read_grant(self, grant: _ReadGrant) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        caps = getattr(self, "_oauth_capability_policy", None)
+        stop = getattr(self, "_oauth_emergency_stop", None)
+        if policy is None or caps is None or stop is None:
+            raise PolicyDenied("Protected Gmail sync is unavailable")
+        try:
+            stop.check()
+        except PolicyDenied:
+            policy.record_decision(
+                "gmail.read", "web:read", "denied", "emergency_stop",
+            )
+            raise
+        if grant.expires_at <= time.monotonic():
+            policy.record_decision(
+                "gmail.read", "web:read", "denied", "approval_expired",
+            )
+            raise PolicyDenied("Gmail read approval expired")
+        if grant.credentials_hash != self._credentials_hash():
+            policy.record_decision(
+                "gmail.read", "web:read", "denied", "account_changed",
+            )
+            raise PolicyDenied("Gmail account changed after approval")
+        if not caps.check(grant.user_id, "web:read", "gmail.googleapis.com"):
+            policy.record_decision(
+                "gmail.read", "web:read", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Gmail web read capability is required")
+
+    def _check_write_grant(self, grant: _ReadGrant) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        caps = getattr(self, "_oauth_capability_policy", None)
+        stop = getattr(self, "_oauth_emergency_stop", None)
+        if policy is None or caps is None or stop is None:
+            raise PolicyDenied("Protected Gmail update is unavailable")
+        try:
+            stop.check()
+        except PolicyDenied:
+            policy.record_decision(
+                "gmail.write", "web:write", "denied", "emergency_stop",
+            )
+            raise
+        if grant.expires_at <= time.monotonic():
+            policy.record_decision(
+                "gmail.write", "web:write", "denied", "approval_expired",
+            )
+            raise PolicyDenied("Gmail update approval expired")
+        if grant.credentials_hash != self._credentials_hash():
+            policy.record_decision(
+                "gmail.write", "web:write", "denied", "account_changed",
+            )
+            raise PolicyDenied("Gmail account changed after approval")
+        if not caps.check(grant.user_id, "web:write", "gmail.googleapis.com"):
+            policy.record_decision(
+                "gmail.write", "web:write", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Gmail web write capability is required")
+
+    def request_message_action(
+        self, manager: Any, registry: Any, *, action: str, msg_id: str,
+    ) -> str:
+        """Bind one archive/trash mutation to trusted Desktop approval."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Gmail update is unavailable")
+        if not isinstance(action, str) or action not in {"archive", "trash"}:
+            raise PolicyDenied("Unknown Gmail message action")
+        if not isinstance(msg_id, str) or re.fullmatch(
+            r"[A-Za-z0-9_-]{1,256}", msg_id,
+        ) is None:
+            raise PolicyDenied("Invalid Gmail message identifier")
+        identity = self._credentials_hash()
+        operation = f"gmail_message_{action}"
+        arguments = {
+            "action": action, "message_id": msg_id,
+            "credentials_hash": identity,
+        }
+        endpoint = "modify" if action == "archive" else "trash"
+        target = f"{_GMAIL_API_BASE}/messages/{quote(msg_id, safe='')}/{endpoint}"
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                self._check_write_grant(grant)
+                manager.consume(approval.id, operation, arguments)
+
+                def send(token, message_id):
+                    self._check_write_grant(grant)
+                    if action == "archive":
+                        return _gmail_api_modify_message(
+                            token, message_id, remove_labels=["INBOX"],
+                            network_policy=self._oauth_network_policy,
+                        )
+                    return _gmail_api_trash_message(
+                        token, message_id, network_policy=self._oauth_network_policy,
+                    )
+
+                self._call_with_refresh(send, msg_id)
+                return ToolResult(
+                    tool_name=operation, content="Gmail message updated",
+                    success=True,
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            operation, arguments,
+            reason=f"{action.title()} one Gmail message.",
+            target=target, before_publish=before_publish,
+        ).id
+
     def sync(
         self,
         *,
@@ -449,6 +671,21 @@ class GmailConnector(BaseConnector):
             Additional Gmail search operators appended to the base query,
             e.g. ``"is:unread"`` to restrict to unread messages only.
         """
+        yield from self._sync_core(
+            None, since=since, cursor=cursor, query_extra=query_extra,
+        )
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None, query_extra: str = "",
+    ) -> Iterator[Document]:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None and grant is None:
+            policy.record_decision(
+                "gmail.read", "web:read", "denied", "approval_required",
+            )
+            raise PolicyDenied("Gmail sync requires trusted desktop approval")
+
         # Existence check only — the actual access token is reloaded on every
         # API call by _call_with_refresh so a mid-sync refresh is picked up
         # transparently.
@@ -471,12 +708,33 @@ class GmailConnector(BaseConnector):
         page_token: Optional[str] = cursor
         synced = 0
 
+        def list_messages(token, *, page_token=None, query=""):
+            if policy is None:
+                return _gmail_api_list_messages(
+                    token, page_token=page_token, query=query,
+                )
+            self._check_read_grant(grant)
+            return _gmail_api_list_messages(
+                token, page_token=page_token, query=query,
+                network_policy=policy, guard=lambda: self._check_read_grant(grant),
+            )
+
+        def get_message(token, msg_id):
+            if policy is None:
+                return _gmail_api_get_message(token, msg_id)
+            self._check_read_grant(grant)
+            return _gmail_api_get_message(
+                token, msg_id, network_policy=policy,
+                guard=lambda: self._check_read_grant(grant),
+            )
+
         while True:
             list_resp = _call_with_refresh(
-                _gmail_api_list_messages,
+                list_messages,
                 self._credentials_path,
                 page_token=page_token,
                 query=query,
+                **oauth_refresh_options(self),
             )
             messages: List[Dict[str, Any]] = list_resp.get("messages", [])
 
@@ -486,9 +744,10 @@ class GmailConnector(BaseConnector):
                     continue
 
                 msg = _call_with_refresh(
-                    _gmail_api_get_message,
+                    get_message,
                     self._credentials_path,
                     msg_id,
+                    **oauth_refresh_options(self),
                 )
                 payload: Dict[str, Any] = msg.get("payload", {})
                 headers: List[Dict[str, str]] = payload.get("headers", [])
@@ -571,7 +830,17 @@ class GmailConnector(BaseConnector):
         Raises ``RuntimeError`` if refresh fails (typically because the
         refresh token has been revoked — user must re-authorise).
         """
-        new = refresh_google_token(self._credentials_path)
+        network_policy = getattr(self, "_oauth_network_policy", None)
+        if network_policy is None:
+            new = refresh_google_token(self._credentials_path)
+        else:
+            new = refresh_google_token(
+                self._credentials_path,
+                network_policy=network_policy,
+                refresh_leases=getattr(self, "_oauth_refresh_leases", None),
+                capability_policy=getattr(self, "_oauth_capability_policy", None),
+                emergency_stop=getattr(self, "_oauth_emergency_stop", None),
+            )
         if not new:
             raise RuntimeError(
                 "Gmail token refresh failed — re-run `jarvis connect gmail`"
@@ -598,13 +867,23 @@ class GmailConnector(BaseConnector):
 
     def delete_message(self, msg_id: str) -> None:
         """Move a message to Trash (recoverable for 30 days)."""
+        self._deny_unapproved_write()
         self._call_with_refresh(_gmail_api_trash_message, msg_id)
 
     def archive_message(self, msg_id: str) -> None:
         """Archive a message by removing the INBOX label."""
+        self._deny_unapproved_write()
         self._call_with_refresh(
             _gmail_api_modify_message, msg_id, remove_labels=["INBOX"]
         )
+
+    def _deny_unapproved_write(self) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None:
+            policy.record_decision(
+                "gmail.write", "web:write", "denied", "approval_required",
+            )
+            raise PolicyDenied("Gmail message update requires a dedicated approval")
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""

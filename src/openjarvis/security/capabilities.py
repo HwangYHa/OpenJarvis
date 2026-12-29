@@ -53,6 +53,7 @@ class Capability(str, Enum):
     SCREEN_CAPTURE = "screen:capture"
     COMPUTER_CONTROL = "computer:control"
     MCP_CONNECT = "mcp:connect"
+    CONNECTOR_OAUTH = "connector:oauth"
     EXTERNAL_API = "external:api"
     SECRET_ACCESS = "secret:access"
     SYSTEM_MODIFY = "system:modify"

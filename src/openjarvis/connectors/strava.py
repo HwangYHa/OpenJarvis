@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterator, Optional
 
 import httpx
 
+from openjarvis.connectors._approved_oauth_read import ApprovedOAuthRead, _ReadGrant
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
@@ -22,15 +23,23 @@ _DEFAULT_TOKEN_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "strava.json")
 
 
 def _strava_api_get(
-    token: str, endpoint: str, params: Optional[Dict[str, Any]] = None
+    token: str, endpoint: str, params: Optional[Dict[str, Any]] = None,
+    *, network_policy: Any = None,
 ) -> Any:
     """Call a Strava API v3 endpoint."""
-    resp = httpx.get(
-        f"{_STRAVA_API_BASE}/{endpoint}",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params or {},
-        timeout=30.0,
-    )
+    url = f"{_STRAVA_API_BASE}/{endpoint}"
+    options = {
+        "headers": {"Authorization": f"Bearer {token}"},
+        "params": params or {}, "timeout": 30.0,
+    }
+    if network_policy is None:
+        resp = httpx.get(url, **options)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="www.strava.com", audit_source="strava.read",
+            **options,
+        )
     resp.raise_for_status()
     return resp.json()
 
@@ -54,12 +63,13 @@ def _strava_refresh_token(
 
 
 @ConnectorRegistry.register("strava")
-class StravaConnector(BaseConnector):
+class StravaConnector(ApprovedOAuthRead, BaseConnector):
     """Sync recent activities from Strava."""
 
     connector_id = "strava"
     display_name = "Strava"
     auth_type = "oauth"
+    read_host = "www.strava.com"
 
     def __init__(self, *, token_path: str = _DEFAULT_TOKEN_PATH) -> None:
         self._token_path = Path(token_path)
@@ -115,6 +125,7 @@ class StravaConnector(BaseConnector):
 
     def handle_callback(self, code: str) -> None:
         """Exchange authorization code for tokens and save."""
+        self._reject_legacy_oauth_exchange()
         from openjarvis.connectors.oauth import (
             _CONNECTORS_DIR,
             _exchange_token,
@@ -144,14 +155,24 @@ class StravaConnector(BaseConnector):
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:
+        yield from self._sync_core(None, since=since, cursor=cursor)
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None,
+    ) -> Iterator[Document]:
+        policy = self._require_read_grant(grant)
         token = self._get_access_token()
         after_epoch = int((since or datetime.now() - timedelta(days=7)).timestamp())
 
-        activities = _strava_api_get(
-            token,
-            "athlete/activities",
-            params={"after": str(after_epoch), "per_page": "50"},
-        )
+        params = {"after": str(after_epoch), "per_page": "50"}
+        if policy is None:
+            activities = _strava_api_get(token, "athlete/activities", params=params)
+        else:
+            self._check_read_grant(grant)
+            activities = _strava_api_get(
+                token, "athlete/activities", params=params, network_policy=policy,
+            )
 
         for act in activities:
             ts = (

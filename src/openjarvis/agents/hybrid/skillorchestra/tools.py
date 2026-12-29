@@ -376,27 +376,41 @@ def run_search(
         cost += float(res["cost_usd"])
     elif retriever_url:
         # Faithful path — the original FAISS retriever service.
-        import requests
+        if (
+            getattr(agent, "_capability_policy", None) is not None
+            or getattr(agent, "_network_policy", None) is not None
+        ):
+            network_policy = getattr(agent, "_network_policy", None)
+            if network_policy is not None:
+                network_policy.record_decision(
+                    "skillorchestra_retriever",
+                    "web:read",
+                    "denied",
+                    "approval_bridge_unavailable",
+                )
+            contents.append("[retriever blocked: approval bridge unavailable]")
+        else:
+            import requests
 
-        payload = {
-            "queries": [query[:390]],
-            "topk": topk,
-            "return_scores": True,
-        }
-        try:
-            results = requests.post(
-                f"{retriever_url.rstrip('/')}/retrieve",
-                json=payload,
-                timeout=120,
-            ).json()
-            for r in results[0]:
-                doc = r.get("document", {})
-                if "content" in doc:
-                    contents.append(doc["content"])
-                elif "contents" in doc:
-                    contents.append(doc["contents"])
-        except Exception as exc:  # noqa: BLE001
-            contents.append(f"[retriever error: {exc}]")
+            payload = {
+                "queries": [query[:390]],
+                "topk": topk,
+                "return_scores": True,
+            }
+            try:
+                results = requests.post(
+                    f"{retriever_url.rstrip('/')}/retrieve",
+                    json=payload,
+                    timeout=120,
+                ).json()
+                for r in results[0]:
+                    doc = r.get("document", {})
+                    if "content" in doc:
+                        contents.append(doc["content"])
+                    elif "contents" in doc:
+                        contents.append(doc["contents"])
+            except Exception as exc:  # noqa: BLE001
+                contents.append(f"[retriever error: {exc}]")
     else:
         # Substitution path — server-side web search via the cloud's
         # `_base` agent loop. The search-capable helpers all talk to

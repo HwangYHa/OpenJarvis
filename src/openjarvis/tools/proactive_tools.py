@@ -468,32 +468,12 @@ def _exec_sms_draft_reply(payload: Dict[str, Any]) -> Tuple[bool, str]:
     return True, f"Draft for {contact}: {body[:80]}"
 
 
-def _exec_email_delete(payload: Dict[str, Any]) -> Tuple[bool, str]:
-    msg_id = payload.get("message_id", "")
-    if not msg_id:
-        return False, "Missing message_id in payload"
-    try:
-        from openjarvis.connectors.gmail import GmailConnector
-
-        conn = GmailConnector()
-        conn.delete_message(msg_id)
-        return True, f"Deleted email {msg_id}"
-    except Exception as exc:
-        return False, str(exc)
+def _exec_email_delete(_payload: Dict[str, Any]) -> Tuple[bool, str]:
+    return False, "Gmail changes require trusted Desktop message approval"
 
 
-def _exec_email_archive(payload: Dict[str, Any]) -> Tuple[bool, str]:
-    msg_id = payload.get("message_id", "")
-    if not msg_id:
-        return False, "Missing message_id in payload"
-    try:
-        from openjarvis.connectors.gmail import GmailConnector
-
-        conn = GmailConnector()
-        conn.archive_message(msg_id)
-        return True, f"Archived email {msg_id}"
-    except Exception as exc:
-        return False, str(exc)
+def _exec_email_archive(_payload: Dict[str, Any]) -> Tuple[bool, str]:
+    return False, "Gmail changes require trusted Desktop message approval"
 
 
 def _exec_sms_send(payload: Dict[str, Any]) -> Tuple[bool, str]:
@@ -510,34 +490,12 @@ def _exec_sms_send(payload: Dict[str, Any]) -> Tuple[bool, str]:
         return False, str(exc)
 
 
-def _exec_calendar_decline(payload: Dict[str, Any]) -> Tuple[bool, str]:
-    event_id = payload.get("event_id", "")
-    calendar_id = payload.get("calendar_id", "primary")
-    if not event_id:
-        return False, "Missing event_id in payload"
-    try:
-        from openjarvis.connectors.gcalendar import GCalendarConnector
-
-        conn = GCalendarConnector()
-        conn.decline_event(event_id, calendar_id=calendar_id)
-        return True, f"Declined calendar event {event_id}"
-    except Exception as exc:
-        return False, str(exc)
+def _exec_calendar_decline(_payload: Dict[str, Any]) -> Tuple[bool, str]:
+    return False, "Calendar changes require trusted Desktop event approval"
 
 
-def _exec_calendar_accept(payload: Dict[str, Any]) -> Tuple[bool, str]:
-    event_id = payload.get("event_id", "")
-    calendar_id = payload.get("calendar_id", "primary")
-    if not event_id:
-        return False, "Missing event_id in payload"
-    try:
-        from openjarvis.connectors.gcalendar import GCalendarConnector
-
-        conn = GCalendarConnector()
-        conn.accept_event(event_id, calendar_id=calendar_id)
-        return True, f"Accepted calendar event {event_id}"
-    except Exception as exc:
-        return False, str(exc)
+def _exec_calendar_accept(_payload: Dict[str, Any]) -> Tuple[bool, str]:
+    return False, "Calendar changes require trusted Desktop event approval"
 
 
 # ---------------------------------------------------------------------------

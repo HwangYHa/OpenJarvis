@@ -1,4 +1,12 @@
-# 다음 작업: P0-1 Local-only 기준선 구현 준비
+# 다음 작업: Phase 2.3.3 HTTP 경계 마무리
+
+최신 요약 (2026-12-29 KST): vLLM·LM Studio Local-Only 전송 경계의 Windows pytest 98건과 하위 테스트 10건, Ruff가 통과했다. 서버 동적 MCP HTTP 탐색의 앱 정책 주입·외부 기본 거부 패치를 Windows 대상 회귀로 검증한다. 이후 다른 로컬 호환 엔진과 남은 Connector·MCP·Hybrid 직접 HTTP를 조사한다. Phase 2.3.4 감사/Windows Job Object와 Phase 2.3.5 보안 최종 검증을 완료한 뒤 STEP 10을 종료한다. 다음은 Phase 3.1 Windows 화면 인식이다. 과거 작업 지시는 아래 날짜별 기록으로만 참고한다.
+
+2026-12-29 추가: 서버 동적 MCP 기본 거부의 Windows pytest 47건, Ruff와 `git diff --check`가 통과했다. 다음 변경은 정책 적용 MCP POST를 중앙 IP 고정 전송으로 교체한다. Windows 대상 회귀가 통과하면 URL·호스트·자격증명 해시·MCP 서버와 도구 범위를 바인딩한 Trusted Desktop 승인 재개 계약을 설계한다. 그 전에는 외부 MCP를 활성화하지 않는다.
+
+2026-12-29 추가: 중앙 IP 고정 MCP 전송의 Windows pytest 56건, Ruff와 `git diff --check`가 통과했다. 다음은 동적 탐색에서 앱 소유 OutboundNetworkPolicy가 빠진 경우 HTTP 전송을 생성하지 않는 기본 거부 회귀다. 이후 서버 설정과 사용자 권한에 바인딩한 승인 재개 및 각 도구 호출 권한을 설계한다. 현재 외부 MCP 활성화는 허용하지 않는다.
+
+## 이전 작업 계획 (기록)
 
 ## 목적
 
@@ -124,9 +132,65 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 
 ## Phase 2.3.3 후속 작업
 
-1. News/RSS에 적용한 목적지 판정과 감사 형식을 재사용해 OAuth `_exchange_token`의 고정 토큰 엔드포인트를 이관한다. 자격 증명 POST의 목적지와 TLS를 고정하고 리디렉션에서 요청이 재전송되지 않도록 확인한다. 그 뒤 Google과 Strava의 갱신 경로를 통합한다.
+중앙 `OutboundNetworkPolicy.request()`는 검증한 공개 IP로 연결하고 OAuth 자격 증명 리디렉션을 거부한다. 보안 정책이 주입된 REST callback의 `_exchange_token`은 이제 Trusted Desktop 승인 뒤 중앙 전송을 사용한다. `connector:oauth` 권한은 승인 사용자 ID와 공급자 토큰 호스트에 명시적으로 부여해야 한다. 기존 직접 실행/비보안 임베디드 경로 및 자동 갱신은 아직 이관되지 않았다.
+
+1. Windows 작업 트리에서 정책 적용 REST callback의 대상 회귀와 Ruff를 실행하고, 실제 Desktop의 OAuth 승인 UX를 별도 격리 계정으로 검증한다. 다음 이관은 Google과 Strava의 자동 갱신이다. 자동 갱신은 기존 승인 만료/재시작 정책과 별도의 갱신 권한 범위를 정의한 뒤 연결한다.
+   Gmail의 `refresh_google_token`은 승인된 Google 계정의 24시간 메모리 권한으로 첫 이관했다. 다음 순서는 `google_auth.refresh_access_token`을 사용하는 Drive/Calendar/Contacts/Tasks의 동일 경계 연결, Strava 갱신 호출자 유무 확인, 모든 Connector 데이터 API의 직접 HTTP 호출 이관이다. Windows 대상 회귀와 Ruff, 실제 OAuth 제공자 테스트는 아직 필요하다.
+   Google 공용 `call_with_refresh`의 네 Connector 호출부에도 같은 승인 권한 전달을 추가했다. Windows 대상 회귀와 Ruff를 우선 확인한다. 다음 범위는 실제 서비스 데이터 API의 직접 GET/POST, Strava 갱신 함수의 미사용 여부 및 CLI OAuth 경로다. 사용자 자격 증명으로 실서비스를 호출하지 않는다.
+   Windows의 공용 갱신 회귀 29건과 Ruff가 통과했다. Google Tasks 데이터 조회의 키워드 `params` 계약 수정 후 대상 회귀 20건이 통과했다. 다음 Drive 목록·문서 export GET 패치의 Windows 대상 회귀와 Ruff를 실행한다. 그 후 Calendar/Contacts/Gmail 데이터 API의 직접 HTTP 호출을 순차 이관한다. 기존 테스트 계정/실제 Google 서비스는 호출하지 않는다.
+   Drive 데이터 API 대상 회귀 15건·Ruff가 Windows에서 통과했다. Calendar 동기화의 GET을 승인·중앙 전송에 연결하고 초대 수락/거절 PATCH를 정책 주입 시 차단했다. Calendar 대상 회귀·Ruff를 Windows에서 검증한 다음 초대 변경용 별도 승인 계약을 설계하고 Contacts/Gmail 데이터 API를 이관한다.
+   Calendar 조회 대상 회귀 15건·Ruff가 Windows에서 통과했다. 초대 수락·거절 전용 승인과 `web:write` 중앙 PATCH 패치의 Windows 대상 회귀·Ruff를 확인한다. 그 다음 실제 Desktop 사용자 승인을 격리 계정으로 한 번 검증하고 Contacts/Gmail 데이터 API를 이관한다. 기존 ProactiveAgent 텍스트 승인 경로는 신뢰된 Desktop 세션이 아니므로 Calendar 변경을 차단한다.
+   Calendar 초대 변경 승인 대상 회귀 33건·Ruff가 Windows에서 통과했다. 실제 Google 초대 변경은 미검증이다. Contacts People API GET·승인 패치의 Windows 대상 회귀·Ruff를 확인하고, 이어 Gmail 데이터 API를 이관한다. GUI와 실제 Google 계정 검증은 별도 격리 단계에서만 수행한다.
+   Contacts 데이터 조회 대상 회귀 14건·Ruff가 Windows에서 통과했다. Gmail 목록·본문 조회와 quota 재시도 전 승인 검사를 연결한 패치의 Windows 회귀·Ruff를 확인한다. 다음은 Gmail 보관·휴지통 별도 승인 경계, Web Search와 MCP 동적 탐색이다. 실제 Google 계정과 운영 메일은 사용하지 않는다.
+   Gmail 데이터 조회 대상 회귀 43건·Ruff가 Windows에서 통과했다. Gmail 보관·휴지통 일회성 승인과 중앙 `web:write` POST 패치의 Windows 대상 회귀·Ruff를 확인한다. 그 다음 Web Search와 MCP 동적 탐색의 외부 경계를 조사한다. 운영 메일·실제 Google 계정 및 GUI 클릭은 별도 격리 승인 없이는 시험하지 않는다.
 2. Web Search의 직접 URL 읽기와 제공자 검색을 각각 이관한다. 외부 추출 서비스에 URL을 전달하거나 SDK로 fallback하는 경우도 기존 capability와 승인 계약을 적용해 검증한다.
 3. 동적 MCP HTTP 탐색에 같은 앱의 정책을 연결하고 CLI serve와 동일한 승인 경계를 검증한다. MCP 로더 mock 3건은 정책 인자를 명시적으로 검증하도록 갱신했고, News/RSS·Local-Only를 포함한 확대 회귀는 159 통과, 실패·Skip 0이었다.
+
+## Web Search 다음 구현 단위 (2026-12-28 KST)
+
+1. `jarvis serve`가 만든 `WebSearchTool`에 현재 `SecurityContext`를 주입한다. 서버 측 일회성 승인 continuation과 사용자·호스트별 `internet:search` 또는 `web:read` 권한을 먼저 연결한다. 모델 입력의 승인 ID나 `allow_external` 값은 신뢰하지 않는다.
+2. URL 읽기는 처음 목적지뿐 아니라 각 리디렉션에서 목적지·DNS를 다시 승인 범위와 대조하고 검증 IP로 연결한다. You.com/Firecrawl의 외부 URL 추출은 추출 공급자와 전달 URL을 모두 승인 대상으로 바인딩한다.
+3. 검색 제공자 You.com·Serply·Firecrawl을 중앙 전송으로 옮기고, Tavily·DDGS SDK fallback은 브로커로 대체하거나 보안 프로필에서 요청 전에 차단한다. 승인 실패 또는 정책 거부를 fallback으로 삼지 않는다.
+4. URL 자격 증명, 사설 DNS, 프록시 변수, 리디렉션, 허용 목록 밖 호스트, 공급자 오류 및 승인 취소를 모의 전송과 구조화 감사 로그로 확인한다. 현재 Gmail 보관·휴지통 Windows 회귀·Ruff 결과도 아직 받아야 한다.
+
+### You.com 첫 보호 경로 검증 후
+
+- 기본 You.com 검색의 Trusted Desktop 승인·`internet:search`·중앙 전송 패치는 격리 단위 테스트까지 작성했다. Windows에서 새 보호 경로와 기존 Web Search·serve 도구·승인 API 회귀, Ruff 및 `git diff --check`를 실행한다. 기존 GUI나 운영 Ollama/외부 검색 API는 사용하지 않는다.
+- 정책 사용 시 에이전트 실행에는 기존 `network:fetch` 권한이, 승인하는 Desktop 사용자에게는 `api.you.com` 대상 `internet:search` 권한이 각각 필요하다. 승인 목록에 표시된 쿼리·결과 수를 확인해야 한다. 보안 설정에 별도 `network_allowlist`가 있으면 `api.you.com`도 포함한다.
+- 다음 구현은 직접 URL 읽기의 전체 리디렉션/호스트 승인과 You.com·Firecrawl 추출 서비스로 원본 URL을 보내는 별도 전송 승인이다. 이후 Serply·Firecrawl 검색을 중앙 전송으로 옮기고 Tavily·DDGS의 SDK 전송을 브로커로 교체한다. 현재 보호된 도구는 이 미이관 경로를 요청 전에 차단한다.
+
+### 직접 URL 읽기 첫 보호 경로 검증 후
+
+- 직접 URL 읽기는 정확한 URL 일회성 승인과 `web:read`를 통과한 뒤 중앙의 IP 고정 GET을 이용한다. 현재 리디렉션은 자동 추적하지 않는다. HTML/PDF 처리와 미승인·사설 DNS·허용 목록 밖·URL 자격 증명 차단의 Windows 대상 회귀와 Ruff를 확인한다.
+- 보안 정책에 `network_allowlist`가 있다면 읽을 최종 호스트도 포함하고 Desktop 사용자에게 호스트별 `web:read`, agent에게 기존 `network:fetch`를 부여한다. URL의 쿼리는 사용자에게 표시되는 승인 대상에 포함된다. 운영 브라우징과 GUI 클릭 검증은 별도의 안전한 격리 환경에서 진행한다.
+- 다음 구현은 외부 URL 추출 서비스로 원본 URL을 전송하는 별도 승인과 제공자별 검색 브로커, 그리고 리디렉션 호스트별 독립 승인 UX다. Tavily·DDGS SDK fallback은 보호된 실행에서 계속 차단한다.
+
+### Serply 검색 첫 보호 경로 검증 후
+
+- 직접 URL 읽기의 Windows 대상 회귀 136건과 Ruff가 통과했다. Serply 검색 패치의 Windows 대상 회귀와 Ruff를 확인한다. `api.serply.io`에 대한 승인 사용자의 `internet:search`, agent의 `network:fetch`와 중앙 `network_allowlist`(설정된 경우)가 필요하다. 기존 운영 API 키와 실제 검색 서비스는 테스트에 사용하지 않는다.
+- 다음으로 Firecrawl의 고정 검색 API는 인증 헤더·JSON 본문·자체 호스트 설정의 URL 자격 증명과 사설 주소를 별도로 검토한 후 이관한다. You.com/Firecrawl의 URL 추출은 사용자 URL을 제3자에게 보내므로 별도 전송 승인 없이는 활성화하지 않는다. Tavily·DDGS SDK도 브로커 대체 전에는 보호된 실행에서 차단을 유지한다.
+
+### Firecrawl 고정 검색 검증 후
+
+- Serply 보호 검색의 Windows 대상 pytest 139건과 Ruff가 통과했다. Firecrawl 고정 API 검색 패치의 Windows 대상 회귀와 Ruff를 확인한다. 승인 사용자에게 `api.firecrawl.dev`의 `internet:search`, agent에게 기존 `network:fetch`, 중앙 허용 목록을 설정했다면 해당 호스트도 추가해야 한다.
+- 커스텀 Firecrawl 서버, URL 추출, Tavily·DDGS는 아직 보안 프로필에서 차단된다. 다음은 사용자 URL을 제3자 추출 서비스로 전달하는 동의/승인 범위를 설계하고 각각의 전송과 원본 URL을 묶어 검증한다. 운영 키나 실서비스 검색은 별도 검증 전에는 사용하지 않는다.
+- Firecrawl 보호 검색의 Windows 대상 pytest 143건, Ruff와 `git diff --check`가 통과했다. NativeOpenHands 암묵적 URL 미리읽기의 별도 도구 인스턴스를 중앙 정책에 연결하는 변경은 Windows 대상 회귀 확인이 필요하다.
+- 다음 코드 작업은 Hybrid Agent의 `tavily_search_context` 등 자체 생성 `WebSearchTool` 호출을 찾아, 앱의 동일한 정책·승인 경계를 적용하고 직접 HTTP fallback을 테스트하는 것이다. 이후 제3자 URL 추출 서비스를 별도 명시 승인으로 구현한다.
+- NativeOpenHands의 Windows 대상 pytest 50건과 Ruff가 통과했다. Hybrid의 표준 실행 중 생성되는 Tavily 검색 도구는 승인 브리지가 없으면 요청 전에 거부하는 증분 패치를 준비했다. Windows에서 Hybrid 직접 검색 보안 회귀와 기존 Hybrid 검색 테스트를 확인한다.
+- Hybrid의 provider 호스팅 검색, 별도 retriever `requests` 경로, 직접 호출자가 `run()`을 우회하는 보조 함수는 추가 조사가 필요하다. 보호 검색을 실제로 허용하려면 앱 소유 일회성 승인 등록소를 명시적으로 전달해야 한다.
+- Hybrid 검색의 Windows 대상 pytest 35건, Ruff 및 `git diff --check`가 통과했다. SkillOrchestra의 retriever 직접 POST는 승인 브리지가 없으면 차단하는 증분 변경을 준비했다. Windows에서 기존 SkillOrchestra 보안·검색 회귀와 Ruff를 확인한다.
+- 다음 범위는 provider 호스팅 검색, Hybrid의 다른 `requests` 호출, direct helper의 `run()` 우회 호출을 각각 검토하는 것이다. 외부 검색 허용은 대상·쿼리를 바인딩한 승인 재개 경로를 만든 뒤 별도로 진행한다.
+- SkillOrchestra retriever의 Windows 대상 pytest 11건, Ruff 및 `git diff --check`가 통과했다. 보호된 Hybrid provider 호스팅 검색의 SDK 전 차단 변경을 묶어 준비했다. 다음 Windows 대상 회귀에서 네 공급자 분기와 기존 Hybrid 검색 계약을 함께 확인한다.
+
+- Phase 2.3.3 다음 대상: Spotify·Strava 보호 인스턴스의 직접 `handle_callback` 차단 변경을 Windows 대상 회귀로 확인한다. 이후 Strava refresh helper와 독립 Google OAuth flow의 실제 호출자 및 승인 계약을 조사한다.
+- Spotify·Strava 직접 callback의 Windows 대상 pytest 17건, 하위 테스트 16건, Ruff 및 `git diff --check`가 통과했다. Strava refresh helper에는 현재 호출자가 없고 독립 Google OAuth flow는 보호된 REST 경로에 연결되지 않는다.
+- 다음은 실제 Connector 동기화의 Ollama 임베딩 호출에 로컬 네트워크 정책을 전달한 변경을 Windows 회귀로 확인한다. 이후 query-side 임베딩과 다른 Ollama 클라이언트의 HTTP 경로를 조사한다.
+- Connector 임베딩 로컬 경계의 Windows 대상 pytest 26건, 하위 테스트 3건, Ruff 및 `git diff --check`가 통과했다. `/api/research`의 조회 측 임베딩에 같은 앱 정책을 전달한 변경의 Windows 회귀를 확인한다. 다른 Ollama 클라이언트는 경로별로 조사한다.
+- `/api/research` 조회 임베딩의 Windows 대상 pytest 41건, 하위 테스트 3건, Ruff 및 `git diff --check`가 통과했다. 직접 Ollama 추론 클라이언트의 Local-Only 전송 경계를 Windows 대상 회귀로 확인한다. 다음은 MultiEngine 내부 Ollama 및 다른 로컬 엔진의 주소·프록시 경계 조사다.
+- Ollama 직접 전송 경계의 Windows 대상 pytest 72건, 하위 테스트 4건, Ruff와 `git diff --check`가 통과했다. MultiEngine 생성 전 Ollama 발견 프로브와 생성 후 모델 라우팅의 Local-Only 경계를 Windows CLI/Discovery 대상 회귀로 확인한다. 다음은 다른 로컬 호환 엔진 주소·프록시와 프로그램 방식 MultiEngine 초기화 경로다.
+- MultiEngine 발견·재라우팅의 Windows 대상 pytest 35건, 하위 테스트 4건, Ruff와 `git diff --check`가 통과했다. 프로그램 방식으로 조합한 MultiEngine의 Ollama 자식 고정과 라우팅 전 재검사 변경을 Windows 대상 회귀로 확인한다. 이 래퍼는 MultiEngine 생성자보다 늦게 실행되므로, 생성 전 모델 목록 조회 경계는 별도로 처리한다. 그다음은 vLLM·LM Studio 등 다른 로컬 호환 엔진의 실제 전송 구현과 주소·프록시 경계 조사다.
+- 프로그램 방식 MultiEngine 래퍼의 Windows 대상 pytest 37건, 하위 테스트 4건, Ruff와 `git diff --check`가 통과했다. 이제 CLI MultiEngine 생성자의 첫 모델 목록 조회 전에 Local-Only 정책을 적용한 변경을 Windows 대상 회귀로 검증한다. 별도 프로그램 호출자는 `MultiEngine(..., local_only_policy=...)`를 명시해야 생성 전 검사가 작동한다. 다음 범위는 실제 vLLM·LM Studio 전송 구현의 로컬 주소·프록시 처리다.
+- MultiEngine 생성 전 모델 조회 경계의 Windows 대상 pytest 39건, 하위 테스트 4건, Ruff와 `git diff --check`가 통과했다. vLLM·LM Studio의 공통 OpenAI 호환 클라이언트에 루프백·프록시 경계를 연결한 변경을 Windows 대상 회귀로 검증한다. 이후 같은 공통 구현의 SGLang·llama.cpp·MLX 등 다른 등록 키와 독립 `OpenAICompatEngine` 호출자를 조사한다.
 
 ## 보호된 RSS 사용
 

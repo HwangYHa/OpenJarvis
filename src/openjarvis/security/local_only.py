@@ -84,6 +84,44 @@ class LocalOnlyEngine(InferenceEngine):
         self._inner = engine
         self._policy = policy
         self._key = key
+        if policy.enabled and key == "ollama":
+            from openjarvis.engine.ollama import OllamaEngine
+
+            if isinstance(engine, OllamaEngine):
+                try:
+                    engine.enable_local_only()
+                except ValueError as exc:
+                    raise LocalOnlyPolicyError(str(exc)) from exc
+        if policy.enabled and key in {"vllm", "lmstudio"}:
+            from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
+
+            if isinstance(engine, _OpenAICompatibleEngine):
+                try:
+                    engine.enable_local_only()
+                except ValueError as exc:
+                    raise LocalOnlyPolicyError(str(exc)) from exc
+        if policy.enabled:
+            from openjarvis.engine.multi import MultiEngine
+            from openjarvis.engine.ollama import OllamaEngine
+
+            if isinstance(engine, MultiEngine):
+                for engine_key, candidate in engine._engines:
+                    policy.require_engine(engine_key, candidate)
+                    if isinstance(candidate, OllamaEngine):
+                        try:
+                            candidate.enable_local_only()
+                        except ValueError as exc:
+                            raise LocalOnlyPolicyError(str(exc)) from exc
+                    if engine_key in {"vllm", "lmstudio"}:
+                        from openjarvis.engine._openai_compat import (
+                            _OpenAICompatibleEngine,
+                        )
+
+                        if isinstance(candidate, _OpenAICompatibleEngine):
+                            try:
+                                candidate.enable_local_only()
+                            except ValueError as exc:
+                                raise LocalOnlyPolicyError(str(exc)) from exc
 
     @property
     def engine_id(self):  # type: ignore[override]
@@ -96,6 +134,7 @@ class LocalOnlyEngine(InferenceEngine):
     def _check(self, model: str) -> None:
         self._policy.require_engine(self._key, self._inner)
         self._policy.require_model(model)
+        self._check_ollama_endpoint()
         # MultiEngine has no single network identity. Validate its selected
         # backend immediately before a request so a stale model map cannot
         # turn an allowed local model name into a hosted call.
@@ -109,6 +148,43 @@ class LocalOnlyEngine(InferenceEngine):
                 raise LocalOnlyPolicyError(
                     f"Model {model!r} resolved to a non-Ollama backend"
                 )
+            self._check_routed_ollama(routed)
+            self._check_compatible_endpoint(routed)
+
+    def _check_compatible_endpoint(self, routed: InferenceEngine) -> None:
+        from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
+
+        if isinstance(routed, _OpenAICompatibleEngine) and routed.engine_id in {
+            "vllm", "lmstudio"
+        } and (
+            routed._local_only_host is None
+            or routed._host != routed._local_only_host
+        ):
+            raise LocalOnlyPolicyError(
+                "Compatible engine endpoint changed after validation"
+            )
+
+    def _check_routed_ollama(self, routed: InferenceEngine) -> None:
+        from openjarvis.engine.ollama import OllamaEngine
+
+        if isinstance(routed, OllamaEngine) and (
+            routed._local_only_host is None
+            or routed._host != routed._local_only_host
+        ):
+            raise LocalOnlyPolicyError("Ollama endpoint changed after validation")
+
+    def _check_ollama_endpoint(self) -> None:
+        if self._policy.enabled and self._key in {"vllm", "lmstudio"}:
+            self._check_compatible_endpoint(self._inner)
+        if not self._policy.enabled or self._key != "ollama":
+            return
+        from openjarvis.engine.ollama import OllamaEngine
+
+        if isinstance(self._inner, OllamaEngine) and (
+            self._inner._host != self._inner._local_only_host
+            or self._inner._local_only_host is None
+        ):
+            raise LocalOnlyPolicyError("Ollama endpoint changed after validation")
 
     def generate(
         self, messages: Sequence[Message], *, model: str, **kwargs: Any
@@ -132,6 +208,14 @@ class LocalOnlyEngine(InferenceEngine):
 
     def list_models(self) -> List[str]:
         self._policy.require_engine(self._key, self._inner)
+        self._check_ollama_endpoint()
+        from openjarvis.engine.multi import MultiEngine
+
+        if isinstance(self._inner, MultiEngine):
+            for engine_key, candidate in self._inner._engines:
+                self._policy.require_engine(engine_key, candidate)
+                self._check_routed_ollama(candidate)
+                self._check_compatible_endpoint(candidate)
         models = self._inner.list_models()
         owner = getattr(self._inner, "engine_key_for", None)
         return [
@@ -145,11 +229,20 @@ class LocalOnlyEngine(InferenceEngine):
         ]
 
     def health(self) -> bool:
+        self._check_ollama_endpoint()
+        from openjarvis.engine.multi import MultiEngine
+
+        if isinstance(self._inner, MultiEngine):
+            for engine_key, candidate in self._inner._engines:
+                self._policy.require_engine(engine_key, candidate)
+                self._check_routed_ollama(candidate)
+                self._check_compatible_endpoint(candidate)
         return self._policy.allows_engine(
             self._key, self._inner
         ) and self._inner.health()
 
     def can_serve(self, model: str) -> bool:
+        self._check_ollama_endpoint()
         return (
             self._policy.allows_engine(self._key, self._inner)
             and self._policy.allows_model(model)

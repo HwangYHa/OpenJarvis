@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterator, Optional
 
 import httpx
 
+from openjarvis.connectors._approved_oauth_read import ApprovedOAuthRead, _ReadGrant
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
@@ -22,26 +23,35 @@ _DEFAULT_TOKEN_PATH = str(DEFAULT_CONFIG_DIR / "connectors" / "spotify.json")
 
 
 def _spotify_api_get(
-    token: str, endpoint: str, params: Optional[Dict[str, Any]] = None
+    token: str, endpoint: str, params: Optional[Dict[str, Any]] = None,
+    *, network_policy: Any = None,
 ) -> Dict[str, Any]:
     """Call a Spotify Web API endpoint."""
-    resp = httpx.get(
-        f"{_SPOTIFY_API_BASE}/{endpoint}",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params or {},
-        timeout=30.0,
-    )
+    url = f"{_SPOTIFY_API_BASE}/{endpoint}"
+    options = {
+        "headers": {"Authorization": f"Bearer {token}"},
+        "params": params or {}, "timeout": 30.0,
+    }
+    if network_policy is None:
+        resp = httpx.get(url, **options)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="api.spotify.com", audit_source="spotify.read",
+            **options,
+        )
     resp.raise_for_status()
     return resp.json()
 
 
 @ConnectorRegistry.register("spotify")
-class SpotifyConnector(BaseConnector):
+class SpotifyConnector(ApprovedOAuthRead, BaseConnector):
     """Sync recently played tracks from Spotify."""
 
     connector_id = "spotify"
     display_name = "Spotify"
     auth_type = "oauth"
+    read_host = "api.spotify.com"
 
     def __init__(self, *, token_path: str = _DEFAULT_TOKEN_PATH) -> None:
         self._token_path = Path(token_path)
@@ -91,6 +101,7 @@ class SpotifyConnector(BaseConnector):
 
     def handle_callback(self, code: str) -> None:
         """Exchange authorization code for tokens and save."""
+        self._reject_legacy_oauth_exchange()
         from openjarvis.connectors.oauth import (
             _CONNECTORS_DIR,
             _exchange_token,
@@ -120,14 +131,26 @@ class SpotifyConnector(BaseConnector):
     def sync(
         self, *, since: Optional[datetime] = None, cursor: Optional[str] = None
     ) -> Iterator[Document]:
+        yield from self._sync_core(None, since=since, cursor=cursor)
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None,
+    ) -> Iterator[Document]:
+        policy = self._require_read_grant(grant)
         token = self._get_access_token()
         after_ms = int((since or datetime.now() - timedelta(days=1)).timestamp() * 1000)
 
-        data = _spotify_api_get(
-            token,
-            "me/player/recently-played",
-            params={"limit": "50", "after": str(after_ms)},
-        )
+        params = {"limit": "50", "after": str(after_ms)}
+        if policy is None:
+            data = _spotify_api_get(token, "me/player/recently-played", params=params)
+        else:
+            # Recheck immediately before transferring the bearer token.
+            self._check_read_grant(grant)
+            data = _spotify_api_get(
+                token, "me/player/recently-played", params=params,
+                network_policy=policy,
+            )
 
         for item in data.get("items", []):
             track = item.get("track", {})

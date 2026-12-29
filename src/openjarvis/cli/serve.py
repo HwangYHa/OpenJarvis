@@ -96,6 +96,7 @@ def _build_serve_tools(
     memory_backend: object = None,
     channel_backend: object = None,
     managed_mcp_tools: list | None = None,
+    security_context: object = None,
 ) -> list:
     """Instantiate configured tools for ``jarvis serve`` and wire dependencies."""
     import openjarvis.tools  # noqa: F401  # trigger registration
@@ -111,7 +112,16 @@ def _build_serve_tools(
             continue
         tool_cls = ToolRegistry.get(name)
         if isinstance(tool_cls, type) and issubclass(tool_cls, BaseTool):
-            tools.append(tool_cls(**file_tool_kwargs(name, config)))
+            kwargs = file_tool_kwargs(name, config)
+            if name == "web_search" and security_context is not None:
+                kwargs.update(
+                    network_policy=getattr(security_context, "network_policy", None),
+                    capability_policy=getattr(
+                        security_context, "capability_policy", None
+                    ),
+                    emergency_stop=getattr(security_context, "emergency_stop", None),
+                )
+            tools.append(tool_cls(**kwargs))
         elif isinstance(tool_cls, BaseTool):
             tools.append(tool_cls)
 
@@ -360,7 +370,7 @@ def serve(
         or os.environ.get("GOOGLE_API_KEY")
         or os.environ.get("OPENROUTER_API_KEY")
     )
-    if _has_cloud and engine_name != "cloud":
+    if _has_cloud and engine_name != "cloud" and not config.security.local_only:
         try:
             from openjarvis.engine.cloud import CloudEngine
 
@@ -412,8 +422,23 @@ def serve(
     if len(multi_entries) > 1:
         from openjarvis.engine.multi import MultiEngine
 
-        engine = MultiEngine(multi_entries)
+        if config.security.local_only:
+            from openjarvis.security.local_only import LocalOnlyPolicy
+
+            engine = MultiEngine(
+                multi_entries,
+                local_only_policy=LocalOnlyPolicy.from_config(config),
+            )
+        else:
+            engine = MultiEngine(multi_entries)
         engine_name = "multi"
+        if config.security.local_only:
+            from openjarvis.security.local_only import LocalOnlyEngine, LocalOnlyPolicy
+
+            engine = LocalOnlyEngine(
+                engine, LocalOnlyPolicy.from_config(config), engine_name,
+            )
+            sec.engine = engine
         all_models[engine_name] = engine.list_models()
         merge_discovered_models(engine_name, all_models[engine_name])
 
@@ -508,6 +533,7 @@ def serve(
                         model_name=model_name,
                         memory_backend=memory_backend,
                         managed_mcp_tools=managed_mcp_tools,
+                        security_context=sec,
                     )
 
                     if tools:
@@ -619,6 +645,7 @@ def serve(
                             memory_backend=memory_backend,
                             channel_backend=channel_bridge,
                             managed_mcp_tools=managed_mcp_tools,
+                            security_context=sec,
                         )
             except Exception as exc:
                 logger.warning("Channel tools failed to load: %s", exc)

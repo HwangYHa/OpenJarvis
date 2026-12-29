@@ -14,10 +14,11 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from openjarvis.core import open_browser
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.security.personal import PolicyDenied
 
 # ---------------------------------------------------------------------------
 # Connector credentials directory
@@ -289,7 +290,10 @@ def delete_tokens(path: str) -> None:
         p.unlink()
 
 
-def refresh_google_token(path: str) -> Optional[str]:
+def refresh_google_token(
+    path: str, *, network_policy: Any = None, refresh_leases: Any = None,
+    capability_policy: Any = None, emergency_stop: Any = None,
+) -> Optional[str]:
     """Refresh a Google access token using the stored refresh token.
 
     Reads the credentials file at *path*, exchanges its ``refresh_token``
@@ -312,17 +316,56 @@ def refresh_google_token(path: str) -> Optional[str]:
     if not (refresh_token and client_id and client_secret):
         return None
 
+    endpoint = "https://oauth2.googleapis.com/token"
+    if network_policy is not None:
+        if (
+            refresh_leases is None or capability_policy is None
+            or emergency_stop is None
+        ):
+            network_policy.record_decision(
+                "oauth.refresh", "connector:oauth", "denied",
+                "refresh_authority_missing",
+            )
+            raise PolicyDenied("OAuth refresh authorization is unavailable")
+        try:
+            emergency_stop.check()
+        except PolicyDenied:
+            network_policy.record_decision(
+                "oauth.refresh", "connector:oauth", "denied", "emergency_stop",
+            )
+            raise
+        try:
+            user_id = refresh_leases.require(
+                "google", endpoint, client_id, refresh_token,
+            )
+        except PolicyDenied:
+            network_policy.record_decision(
+                "oauth.refresh", "connector:oauth", "denied", "refresh_lease_invalid",
+            )
+            raise
+        if not capability_policy.check(
+            user_id, "connector:oauth", "oauth2.googleapis.com",
+        ):
+            network_policy.record_decision(
+                "oauth.refresh", "connector:oauth", "denied", "capability_denied",
+            )
+            raise PolicyDenied("OAuth connector capability is required")
+
     try:
-        resp = httpx.post(
-            "https://oauth2.googleapis.com/token",
-            data={
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            },
-            timeout=15.0,
-        )
+        data = {
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        }
+        if network_policy is None:
+            resp = httpx.post(endpoint, data=data, timeout=15.0)
+        else:
+            resp = network_policy.request(
+                "POST", endpoint, capability="connector:oauth",
+                allow_external=True, configured_host="oauth2.googleapis.com",
+                audit_source="oauth.refresh", data=data, timeout=15.0,
+            )
     except httpx.HTTPError:
         return None
     if resp.status_code >= 400:
@@ -333,12 +376,19 @@ def refresh_google_token(path: str) -> Optional[str]:
     if not new_access:
         return None
 
+    new_refresh = body.get("refresh_token", refresh_token)
+    if network_policy is not None and new_refresh != refresh_token:
+        refresh_leases.rotate(
+            "google", endpoint, client_id, refresh_token, new_refresh,
+        )
+
     tokens.update(
         {
             "access_token": new_access,
             "token": new_access,  # legacy key used by some connectors
             "token_type": body.get("token_type", tokens.get("token_type", "Bearer")),
             "expires_in": body.get("expires_in", tokens.get("expires_in", 3600)),
+            "refresh_token": new_refresh,
         }
     )
     save_tokens(path, tokens)
@@ -638,6 +688,9 @@ def _exchange_token(
     client_id: str,
     client_secret: str,
     redirect_uri: str,
+    *,
+    network_policy: Any = None,
+    allow_external: bool = False,
 ) -> Dict[str, Any]:
     """Exchange an authorization *code* for tokens using *provider* config."""
     import httpx
@@ -656,7 +709,17 @@ def _exchange_token(
         data["client_id"] = client_id
         data["client_secret"] = client_secret
 
-    resp = httpx.post(provider.token_endpoint, data=data, headers=headers, timeout=30.0)
+    if network_policy is None:
+        resp = httpx.post(
+            provider.token_endpoint, data=data, headers=headers, timeout=30.0
+        )
+    else:
+        resp = network_policy.request(
+            "POST", provider.token_endpoint,
+            capability="connector:oauth", allow_external=allow_external,
+            configured_host=urlsplit(provider.token_endpoint).hostname,
+            audit_source="oauth.exchange", data=data, headers=headers, timeout=30.0,
+        )
     resp.raise_for_status()
     tokens = resp.json()
     require_access_token(tokens)

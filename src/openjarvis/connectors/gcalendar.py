@@ -7,13 +7,18 @@ to make them trivially mockable in tests.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import quote
 
 import httpx
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
-from openjarvis.connectors.google_auth import call_with_refresh
+from openjarvis.connectors.google_auth import call_with_refresh, oauth_refresh_options
 from openjarvis.connectors.oauth import (
     GOOGLE_ALL_SCOPES,
     build_google_auth_url,
@@ -24,6 +29,7 @@ from openjarvis.connectors.oauth import (
 )
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.security.personal import PolicyDenied
 from openjarvis.tools._stubs import ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -53,13 +59,23 @@ def _gcal_api_user_email(token: str) -> str:
         return ""
 
 
-def _gcal_api_event_get(token: str, calendar_id: str, event_id: str) -> Dict[str, Any]:
+def _gcal_api_event_get(
+    token: str, calendar_id: str, event_id: str, *, network_policy: Any = None,
+) -> Dict[str, Any]:
     """Fetch a single calendar event resource."""
-    resp = httpx.get(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
+    url = (
+        f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events/"
+        f"{quote(event_id, safe='')}"
     )
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.get(url, headers=headers, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="www.googleapis.com", audit_source="gcalendar.event",
+            headers=headers, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
 
@@ -69,19 +85,33 @@ def _gcal_api_event_patch(
     calendar_id: str,
     event_id: str,
     body: Dict[str, Any],
+    *,
+    network_policy: Any = None,
+    etag: str = "",
 ) -> Dict[str, Any]:
     """Patch a calendar event with a partial update body."""
-    resp = httpx.patch(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events/{event_id}",
-        headers={"Authorization": f"Bearer {token}"},
-        json=body,
-        timeout=30.0,
+    url = (
+        f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events/"
+        f"{quote(event_id, safe='')}"
     )
+    headers = {"Authorization": f"Bearer {token}"}
+    if etag:
+        headers["If-Match"] = etag
+    if network_policy is None:
+        resp = httpx.patch(url, headers=headers, json=body, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "PATCH", url, capability="web:write", allow_external=True,
+            configured_host="www.googleapis.com", audit_source="gcalendar.event",
+            headers=headers, json=body, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
 
 
-def _gcal_api_calendars_list(token: str) -> Dict[str, Any]:
+def _gcal_api_calendars_list(
+    token: str, *, network_policy: Any = None,
+) -> Dict[str, Any]:
     """Call the Calendar ``calendarList.list`` endpoint.
 
     Parameters
@@ -94,11 +124,16 @@ def _gcal_api_calendars_list(token: str) -> Dict[str, Any]:
     dict
         Raw API response containing an ``items`` list of calendar resources.
     """
-    resp = httpx.get(
-        f"{_GCAL_API_BASE}/users/me/calendarList",
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=30.0,
-    )
+    url = f"{_GCAL_API_BASE}/users/me/calendarList"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.get(url, headers=headers, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="www.googleapis.com", audit_source="gcalendar.read",
+            headers=headers, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
 
@@ -109,6 +144,7 @@ def _gcal_api_events_list(
     *,
     page_token: Optional[str] = None,
     time_min: Optional[str] = None,
+    network_policy: Any = None,
 ) -> Dict[str, Any]:
     """Call the Calendar ``events.list`` endpoint for a single calendar.
 
@@ -140,12 +176,16 @@ def _gcal_api_events_list(
     if time_min:
         params["timeMin"] = time_min
 
-    resp = httpx.get(
-        f"{_GCAL_API_BASE}/calendars/{calendar_id}/events",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params,
-        timeout=30.0,
-    )
+    url = f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.get(url, headers=headers, params=params, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="www.googleapis.com", audit_source="gcalendar.read",
+            headers=headers, params=params, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
 
@@ -228,6 +268,27 @@ def _parse_event_timestamp(event: Dict[str, Any]) -> datetime:
 # ---------------------------------------------------------------------------
 # GCalendarConnector
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ReadGrant:
+    user_id: str
+    credentials_hash: str
+    expires_at: float
+
+
+class _ApprovedCalendarSync:
+    """Carry one approved account-bound read into the background worker."""
+
+    def __init__(self, connector: GCalendarConnector, grant: _ReadGrant) -> None:
+        self._connector = connector
+        self._grant = grant
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector, name)
+
+    def sync(self, *, since=None, cursor=None) -> Iterator[Document]:
+        yield from self._connector._sync_core(self._grant, since=since, cursor=cursor)
 
 
 @ConnectorRegistry.register("gcalendar")
@@ -315,6 +376,170 @@ class GCalendarConnector(BaseConnector):
             # Raw token or auth code
             save_tokens(self._credentials_path, {"token": code})
 
+    def _credentials_hash(self) -> str:
+        tokens = load_tokens(self._credentials_path) or {}
+        if not tokens.get("client_id") or not tokens.get("refresh_token"):
+            raise PolicyDenied("Calendar account requires approved OAuth credentials")
+        bound = json.dumps(
+            [tokens["client_id"], tokens["refresh_token"]], separators=(",", ":"),
+        )
+        return hashlib.sha256(bound.encode()).hexdigest()
+
+    def request_sync(self, manager: Any, registry: Any, start_sync: Any) -> str:
+        """Publish a trusted read only after its continuation is registered."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Calendar sync has no network policy")
+        identity = self._credentials_hash()
+        action = "gcalendar_sync_manual"
+        arguments = {"connector": self.connector_id, "credentials_hash": identity}
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                self._check_read_grant(grant)
+                manager.consume(approval.id, action, arguments)
+                status = start_sync(_ApprovedCalendarSync(self, grant))
+                return ToolResult(
+                    tool_name=action, content="Calendar sync queued",
+                    success=status == "started",
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason="Read Google Calendar events once.",
+            target="https://www.googleapis.com/calendar/v3",
+            before_publish=before_publish,
+        ).id
+
+    def _check_read_grant(self, grant: _ReadGrant) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        caps = getattr(self, "_oauth_capability_policy", None)
+        stop = getattr(self, "_oauth_emergency_stop", None)
+        if policy is None or caps is None or stop is None:
+            raise PolicyDenied("Protected Calendar sync is unavailable")
+        try:
+            stop.check()
+        except PolicyDenied:
+            policy.record_decision(
+                "gcalendar.read", "web:read", "denied", "emergency_stop",
+            )
+            raise
+        if grant.expires_at <= time.monotonic():
+            policy.record_decision(
+                "gcalendar.read", "web:read", "denied", "approval_expired",
+            )
+            raise PolicyDenied("Calendar read approval expired")
+        if grant.credentials_hash != self._credentials_hash():
+            policy.record_decision(
+                "gcalendar.read", "web:read", "denied", "account_changed",
+            )
+            raise PolicyDenied("Calendar account changed after approval")
+        if not caps.check(grant.user_id, "web:read", "www.googleapis.com"):
+            policy.record_decision(
+                "gcalendar.read", "web:read", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Calendar web read capability is required")
+
+    def _check_event_grant(self, grant: _ReadGrant) -> None:
+        self._check_read_grant(grant)
+        caps = self._oauth_capability_policy
+        if not caps.check(grant.user_id, "web:write", "www.googleapis.com"):
+            self._oauth_network_policy.record_decision(
+                "gcalendar.event", "web:write", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Calendar web write capability is required")
+
+    def request_event_response(
+        self, manager: Any, registry: Any, *, decision: str,
+        event_id: str, calendar_id: str = "primary",
+    ) -> str:
+        """Register one exact event change behind the trusted Desktop approval."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Calendar event update is unavailable")
+        if not isinstance(decision, str) or decision not in {"accept", "decline"}:
+            raise PolicyDenied("Unknown Calendar event decision")
+        if not all(
+            isinstance(value, str) and 0 < len(value) <= 512
+            and not any(char in value for char in "\r\n\\")
+            for value in (calendar_id, event_id)
+        ):
+            raise PolicyDenied("Invalid Calendar event identifier")
+
+        identity = self._credentials_hash()
+        action = f"gcalendar_event_{decision}"
+        arguments = {
+            "calendar_id": calendar_id, "event_id": event_id,
+            "decision": decision, "credentials_hash": identity,
+        }
+        target = (
+            f"{_GCAL_API_BASE}/calendars/{quote(calendar_id, safe='')}/events/"
+            f"{quote(event_id, safe='')}"
+        )
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                self._check_event_grant(grant)
+                manager.consume(approval.id, action, arguments)
+
+                def get_event(token, cal_id, evt_id):
+                    self._check_event_grant(grant)
+                    return _gcal_api_event_get(
+                        token, cal_id, evt_id,
+                        network_policy=self._oauth_network_policy,
+                    )
+
+                event = call_with_refresh(
+                    get_event, self._credentials_path, calendar_id, event_id,
+                    **oauth_refresh_options(self),
+                )
+                etag = event.get("etag", "")
+                attendees = event.get("attendees")
+                if (
+                    not isinstance(etag, str) or not etag
+                    or not isinstance(attendees, list)
+                    or not all(isinstance(att, dict) for att in attendees)
+                    or sum(att.get("self") is True for att in attendees) != 1
+                ):
+                    raise PolicyDenied("Calendar event has no verifiable self attendee")
+                status = "accepted" if decision == "accept" else "declined"
+                updated = [
+                    {**att, "responseStatus": status} if att.get("self") is True
+                    else att for att in attendees
+                ]
+
+                def patch_event(token, cal_id, evt_id):
+                    self._check_event_grant(grant)
+                    return _gcal_api_event_patch(
+                        token, cal_id, evt_id, {"attendees": updated},
+                        network_policy=self._oauth_network_policy, etag=etag,
+                    )
+
+                call_with_refresh(
+                    patch_event, self._credentials_path, calendar_id, event_id,
+                    **oauth_refresh_options(self),
+                )
+                return ToolResult(
+                    tool_name=action, content="Calendar event response saved",
+                    success=True,
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason=f"{decision.title()} one calendar invitation.",
+            target=target, before_publish=before_publish,
+        ).id
+
     def sync(
         self,
         *,
@@ -334,6 +559,36 @@ class GCalendarConnector(BaseConnector):
         cursor:
             ``nextPageToken`` from a previous sync to resume pagination.
         """
+        yield from self._sync_core(None, since=since, cursor=cursor)
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None,
+    ) -> Iterator[Document]:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None and grant is None:
+            policy.record_decision(
+                "gcalendar.read", "web:read", "denied", "approval_required",
+            )
+            raise PolicyDenied("Calendar sync requires trusted desktop approval")
+
+        def list_calendars(token):
+            if policy is None:
+                return _gcal_api_calendars_list(token)
+            self._check_read_grant(grant)
+            return _gcal_api_calendars_list(token, network_policy=policy)
+
+        def list_events(token, calendar_id, *, page_token=None, time_min=None):
+            if policy is None:
+                return _gcal_api_events_list(
+                    token, calendar_id, page_token=page_token, time_min=time_min,
+                )
+            self._check_read_grant(grant)
+            return _gcal_api_events_list(
+                token, calendar_id, page_token=page_token, time_min=time_min,
+                network_policy=policy,
+            )
+
         tokens = load_tokens(self._credentials_path)
         if not tokens:
             return
@@ -344,7 +599,8 @@ class GCalendarConnector(BaseConnector):
         # an expired access_token triggers a one-shot refresh + retry instead
         # of bubbling up a 401.
         calendars_resp = call_with_refresh(
-            _gcal_api_calendars_list, self._credentials_path
+            list_calendars, self._credentials_path,
+            **oauth_refresh_options(self),
         )
         calendars: List[Dict[str, Any]] = calendars_resp.get("items", [])
 
@@ -365,11 +621,12 @@ class GCalendarConnector(BaseConnector):
             while True:
                 try:
                     events_resp = call_with_refresh(
-                        _gcal_api_events_list,
+                        list_events,
                         self._credentials_path,
                         calendar_id,
                         page_token=page_token,
                         time_min=time_min,
+                        **oauth_refresh_options(self),
                     )
                 except httpx.HTTPStatusError:
                     break
@@ -439,6 +696,7 @@ class GCalendarConnector(BaseConnector):
 
     def accept_event(self, event_id: str, calendar_id: str = "primary") -> None:
         """Accept a calendar invite by setting responseStatus to 'accepted'."""
+        self._deny_unapproved_write()
         token = self._get_token()
         user_email = _gcal_api_user_email(token)
         event = _gcal_api_event_get(token, calendar_id, event_id)
@@ -456,6 +714,7 @@ class GCalendarConnector(BaseConnector):
 
     def decline_event(self, event_id: str, calendar_id: str = "primary") -> None:
         """Decline a calendar invite by setting responseStatus to 'declined'."""
+        self._deny_unapproved_write()
         token = self._get_token()
         user_email = _gcal_api_user_email(token)
         event = _gcal_api_event_get(token, calendar_id, event_id)
@@ -470,6 +729,14 @@ class GCalendarConnector(BaseConnector):
         if not found and user_email:
             updated.append({"email": user_email, "responseStatus": "declined"})
         _gcal_api_event_patch(token, calendar_id, event_id, {"attendees": updated})
+
+    def _deny_unapproved_write(self) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None:
+            policy.record_decision(
+                "gcalendar.write", "web:write", "denied", "approval_required",
+            )
+            raise PolicyDenied("Calendar event update requires a dedicated approval")
 
     def sync_status(self) -> SyncStatus:
         """Return sync progress from the most recent :meth:`sync` call."""

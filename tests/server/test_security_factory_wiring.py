@@ -33,6 +33,34 @@ def _runtime_config() -> JarvisConfig:
     return config
 
 
+def test_research_route_receives_app_owned_outbound_policy(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from openjarvis.server import research_router
+
+    policy = object()
+    context = SimpleNamespace(
+        network_policy=policy, capability_policy=None, rate_limiter=None,
+        audit_logger=None, approvals=None, emergency_stop=None, ui_sessions=None,
+    )
+    app = create_app(
+        MagicMock(), "model", config=_runtime_config(), security_context=context,
+    )
+    received = []
+
+    async def fake_stream(query, **kwargs):
+        received.append((query, kwargs["network_policy"]))
+        yield 'data: {"type": "done"}\n\n'
+
+    monkeypatch.setattr(research_router, "_stream_research", fake_stream)
+    with TestClient(app) as client:
+        response = client.post("/api/research", json={"query": "local notes"})
+
+    assert response.status_code == 200
+    assert app.state.outbound_network_policy is policy
+    assert received == [("local notes", policy)]
+
+
 def test_factory_derives_missing_security_and_secures_prebuilt_agent(
     monkeypatch,
 ) -> None:
@@ -307,6 +335,34 @@ def test_factory_wires_primary_chat_executor_to_approval_registry() -> None:
     pending_id = pending.metadata["approval_id"]
     assert app.state.approval_manager.is_pending(pending_id)
     assert app.state.approval_execution_registry.contains(pending_id)
+
+
+def test_factory_wires_web_search_to_app_owned_approval_registry() -> None:
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.security.personal import (
+        ApprovalManager,
+        EmergencyStop,
+        OutboundNetworkPolicy,
+    )
+    from openjarvis.tools.web_search import WebSearchTool
+
+    approvals = ApprovalManager()
+    stop = EmergencyStop()
+    caps = CapabilityPolicy(default_deny=True)
+    policy = OutboundNetworkPolicy(search_allowlist=["api.you.com"])
+    web = WebSearchTool(engine="youcom", network_policy=policy)
+    agent = OrchestratorAgent(MagicMock(), "model", tools=[web])
+    app = create_app(
+        MagicMock(), "model", agent=agent, config=_runtime_config(),
+        security_context=SecurityContext(engine=MagicMock(), network_policy=policy),
+        approval_manager=approvals, emergency_stop=stop, capability_policy=caps,
+    )
+    assert web._approval_manager is approvals
+    assert agent._network_policy is policy
+    assert web._approval_registry is app.state.approval_execution_registry
+    pending = web.execute(query="test query")
+    assert pending.metadata["pending"] is True
+    assert approvals.is_pending(pending.metadata["approval_id"])
 
 
 @pytest.mark.parametrize(

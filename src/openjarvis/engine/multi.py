@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 
 from openjarvis.core.types import Message
 from openjarvis.engine._base import InferenceEngine
 from openjarvis.engine._stubs import StreamChunk
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from openjarvis.security.local_only import LocalOnlyPolicy
 
 
 class MultiEngine(InferenceEngine):
@@ -23,16 +26,66 @@ class MultiEngine(InferenceEngine):
 
     engine_id = "multi"
 
-    def __init__(self, engines: list[tuple[str, InferenceEngine]]) -> None:
+    def __init__(
+        self,
+        engines: list[tuple[str, InferenceEngine]],
+        *,
+        local_only_policy: LocalOnlyPolicy | None = None,
+    ) -> None:
         self._engines = engines
+        self._local_only_policy = local_only_policy
         self._model_map: Dict[str, InferenceEngine] = {}
         self._model_key_map: Dict[str, str] = {}
+        if local_only_policy is not None and local_only_policy.enabled:
+            from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
+            from openjarvis.engine.ollama import OllamaEngine
+            from openjarvis.security.local_only import LocalOnlyPolicyError
+
+            for key, engine in self._engines:
+                local_only_policy.require_engine(key, engine)
+                if isinstance(engine, OllamaEngine):
+                    try:
+                        engine.enable_local_only()
+                    except ValueError as exc:
+                        raise LocalOnlyPolicyError(str(exc)) from exc
+                if key in {"vllm", "lmstudio"} and isinstance(
+                    engine, _OpenAICompatibleEngine
+                ):
+                    try:
+                        engine.enable_local_only()
+                    except ValueError as exc:
+                        raise LocalOnlyPolicyError(str(exc)) from exc
         self._refresh_map()
+
+    def _check_local_entry(self, key: str, engine: InferenceEngine) -> None:
+        policy = self._local_only_policy
+        if policy is None or not policy.enabled:
+            return
+        from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
+        from openjarvis.engine.ollama import OllamaEngine
+        from openjarvis.security.local_only import LocalOnlyPolicyError
+
+        policy.require_engine(key, engine)
+        if isinstance(engine, OllamaEngine) and (
+            engine._local_only_host is None
+            or engine._host != engine._local_only_host
+        ):
+            raise LocalOnlyPolicyError("Ollama endpoint changed after validation")
+        if key in {"vllm", "lmstudio"} and isinstance(
+            engine, _OpenAICompatibleEngine
+        ) and (
+            engine._local_only_host is None
+            or engine._host != engine._local_only_host
+        ):
+            raise LocalOnlyPolicyError(
+                "Compatible engine endpoint changed after validation"
+            )
 
     def _refresh_map(self) -> None:
         model_map: Dict[str, InferenceEngine] = {}
         key_map: Dict[str, str] = {}
         for key, engine in self._engines:
+            self._check_local_entry(key, engine)
             try:
                 model_ids = engine.list_models()
             except Exception as exc:
@@ -56,11 +109,13 @@ class MultiEngine(InferenceEngine):
         """Find the engine that owns a model, refreshing the map once if needed."""
         engine = self._model_map.get(model)
         if engine is not None:
+            self._check_local_entry(self._model_key_map.get(model, ""), engine)
             return engine
         # Refresh and retry (a new model may have been pulled)
         self._refresh_map()
         engine = self._model_map.get(model)
         if engine is not None:
+            self._check_local_entry(self._model_key_map.get(model, ""), engine)
             return engine
         # If model looks like a cloud model, route to the cloud engine
         # rather than falling back to the local engine (which would 404).
@@ -139,7 +194,11 @@ class MultiEngine(InferenceEngine):
         return self._model_key_map.get(model)
 
     def health(self) -> bool:
-        return any(engine.health() for _key, engine in self._engines)
+        for key, engine in self._engines:
+            self._check_local_entry(key, engine)
+            if engine.health():
+                return True
+        return False
 
     def close(self) -> None:
         for _key, engine in self._engines:

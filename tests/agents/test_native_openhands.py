@@ -619,6 +619,35 @@ class TestUrlExpansion:
             for event in bus.history
         )
 
+    def test_granted_network_capability_does_not_bypass_desktop_approval(
+        self, monkeypatch
+    ):
+        import httpx
+
+        from openjarvis.security.capabilities import CapabilityPolicy
+        from openjarvis.security.personal import _PinnedHTTPSConnection
+
+        direct = MagicMock()
+        pinned = MagicMock()
+        monkeypatch.setattr(httpx.Client, "get", direct)
+        monkeypatch.setattr(_PinnedHTTPSConnection, "request", pinned)
+        policy = CapabilityPolicy(default_deny=True)
+        policy.grant("allowed-native", "network:fetch")
+        agent = NativeOpenHandsAgent(
+            MagicMock(),
+            "test-model",
+            capability_policy=policy,
+            agent_id="allowed-native",
+        )
+
+        original = "Read https://example.com/private"
+        text, expanded = agent._expand_urls(original)
+
+        assert text == original
+        assert expanded is False
+        direct.assert_not_called()
+        pinned.assert_not_called()
+
     def test_url_expanded_uses_direct_path(self, monkeypatch):
         """When URL is expanded, agent bypasses tool loop."""
         import httpx

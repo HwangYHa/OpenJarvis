@@ -1,6 +1,18 @@
 # 진행표
 
-갱신일: 2026-12-07 (KST)
+최신 요약: 2026-12-29 (KST). 아래의 오래된 날짜별 항목은 당시의 기록이며 현재 상태는 이 요약을 우선한다.
+
+| 범위 | 확인된 상태 | 남은 완료 조건 |
+|---|---|---|
+| 환경·로컬 모델·Desktop | Ollama/모델/실제 Desktop 실행과 승인 후 `file_write` 성공 | 배포·복구·백업 및 전체 회귀 |
+| Phase 2.3.2 승인 | trusted session, Native Confirmation 및 GUI 파일 생성 검증 | 남은 모든 고위험 작업의 동일한 승인 경계 검증 |
+| Phase 2.3.3 HTTP 정책 | RSS, Google 일부, 보호된 Web Search·Hybrid, Ollama/vLLM/LM Studio 경계 대상 회귀 통과 | 기타 Connector/MCP/Hybrid 직접 HTTP 전수 연결 |
+| Phase 2.3.4~2.3.5 | 미완료 | 감사/프로세스 격리 및 보안 최종 검증 |
+| 이후 화면 인식·PC 제어·기억·음성·모바일 | 미착수 또는 완료 근거 없음 | 각 기능 구현과 통합 E2E |
+
+과거 전체 진행률 58.2%와 STEP 10 95%는 2026-12-16 당시 값이다. 현재 동일 기준으로 재산정하지 않았으므로 최신 완료율로 사용하지 않는다. 운영 Ollama·모델·DB나 GUI 승인 테스트를 이 단계에서 다시 실행하지 않았다.
+
+## 이전 기준선 기록 (2026-12-07 KST)
 
 | 단계 | 상태 | 근거 |
 |---|---|---|
@@ -225,3 +237,219 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - HTTP 연결 전 승인, 설정 세대와 권한을 확인하고, DNS 결과를 고정한 뒤 연결 직전에 다시 검사한다. 리디렉션의 대상은 따라가지 않으므로 최종 URL을 등록하고 승인해야 한다. 사설 DNS, URL 자격 증명, 허용 목록 밖 호스트와 프록시 경유를 차단한다. RSS 감사 기록에는 판정과 사유, 호출 종류만 유지하며 토큰·URL 쿼리·본문은 저장하지 않는다.
 - 격리 회귀 100 통과, 실패·Skip 0. 실제 FastAPI 승인 API, 수동 및 예약 worker, 승인 만료·거절·URL 변경·권한 거부, RSS·Atom 파싱, DNS·프록시·리디렉션과 감사를 검증했다. RSS 전송은 모의 응답을 사용했다. Ruff, `git diff --check`, TypeScript 및 Tauri 프런트엔드 프로덕션 빌드도 통과했다.
 - 중앙 정책 적용을 기다리는 직접 호출은 OAuth 토큰 교환·갱신, Google·Slack 등 서비스별 Connector API, Web Search의 직접 URL 읽기·제공자 SDK, 서버 동적 MCP HTTP 탐색 및 Connector 임베딩의 직접 Ollama 호출이다. 앞선 호출 조사 표를 참조한다.
+
+### Phase 2.3.3 OAuth 전송 선행 작업 (2026-12-27 KST)
+
+- 원격 `feat/personal-jarvis` 커밋 `3a84dfe6`을 별도 Linux 작업 공간에 복제해 중앙 정책 `request()`의 DNS 검증 후 재조회 위험을 수정했다. 검증된 공개 IP로 직접 연결하며 HTTPS의 원래 호스트로 SNI와 인증서 검증을 유지한다. 외부 목적지는 명시된 allowlist 또는 등록 호스트가 없으면 연결 전에 거부한다. OAuth 자격 증명 POST가 리디렉션될 경우 본문과 인증 헤더를 재전송하지 않고 거부한다.
+- 격리된 표준 라이브러리 단위 테스트 5건, Python compileall, `git diff --check`가 통과했다. 이 환경에는 pytest와 Ruff가 설치되지 않아 해당 검증은 미실행이다. 운영 Ollama, 모델, DB, GUI 및 실제 외부 OAuth 서비스에는 접근하지 않았다.
+- 이번 변경은 중앙 전송 계층의 준비 단계다. `oauth.py`, `google_auth.py`, `strava.py` 및 REST callback의 기존 직접 `httpx` 호출은 아직 이관되지 않았다. 전송 계층만으로 사용자 승인이나 Connector capability를 충족한 것으로 간주하지 않는다.
+- 사용자의 Windows 작업 트리에서 해당 패치 적용 후 pytest 5건 및 Ruff가 통과했다. pytest 캐시 쓰기 권한 경고 1건은 남았다.
+
+### Phase 2.3.3 OAuth REST callback 첫 경로 (2026-12-27 KST)
+
+- 보안 정책이 연결된 FastAPI의 OAuth start/callback은 5분짜리 일회성 state를 검증한다. callback에서는 토큰 교환 전에 서버 측 continuation과 `oauth_exchange` 요청을 등록하고 202 승인 안내를 반환한다. 신뢰된 Desktop 승인, 사용자별 `connector:oauth` 호스트 권한, Emergency Stop, 인자 해시 소비 후 고정된 공급자 토큰 URL에만 중앙 전송을 이용한다. TLS 호스트 검증·IP 고정·리디렉션 차단은 전송 계층에 맡긴다. `external:api`의 Local-Only 차단은 유지한다.
+- Linux 격리 unittest에서 정책 전송 5건과 승인 callback 2건이 통과했다. FastAPI/TestClient deprecation 경고가 있으며, pytest·Ruff 및 실제 Windows/Desktop OAuth는 이번 코드에 대해 미실행이다. 운영 자격 증명·서비스는 사용하지 않았다.
+- Google 자동 갱신, Strava 토큰 갱신, 수동 CLI OAuth 흐름 및 서비스별 Connector API는 아직 직접 HTTP를 사용한다. 보안 정책을 주입하지 않은 기존 임베디드 API 경로는 기존 호출 계약을 유지한다. 승인 UI에서 실제 OAuth 연결 완료 경험과 실패 메시지 정리는 후속 작업이다.
+
+### Phase 2.3.3 Gmail 토큰 갱신 첫 경로 (2026-12-27 KST)
+
+- 보안 정책이 주입된 Connector REST에서 Google OAuth 교환이 승인되면 해당 사용자·공급자 토큰 엔드포인트·클라이언트 ID·refresh token 해시에 묶인 메모리 전용 갱신 권한을 최대 24시간 발급한다. Gmail 인스턴스는 401 후 갱신 시 이 권한, 사용자 capability 및 Emergency Stop을 다시 확인한 뒤 `OutboundNetworkPolicy.request()`로 요청한다. 갱신 토큰이 교체되면 기존 만료 시각을 연장하지 않고 해시만 회전한다. 연결 해제·비상 정지·Backend 재시작 시 권한이 사라진다.
+- 격리 unittest는 갱신 권한 부재, 계정 변경, capability 거부, 비상 정지, 재시작 시 요청 0건과 정상 승인/회전을 확인했다. 실제 공급자 요청과 Windows Desktop OAuth/Gmail 자동 갱신은 미검증이다. `google_auth.py` 공용 갱신 경로와 Strava는 여전히 직접 HTTP이므로 해당 Connector API의 전체 보호를 뜻하지 않는다.
+- 사용자의 Windows 작업 트리에 Gmail 갱신 패치를 적용해 대상 pytest 44건, Ruff와 `git diff --check`가 통과했다. FastAPI/Starlette deprecated API 경고 21건은 남았다.
+
+### Phase 2.3.3 Google 공용 갱신 경로 (2026-12-27 KST)
+
+- 정책 주입된 FastAPI Connector 인스턴스의 Drive·Calendar·Contacts·Tasks는 Gmail과 같은 OAuth 계정의 메모리 갱신 권한을 `call_with_refresh`에 전달한다. 401 이후 토큰 POST는 `refresh_google_token`의 기존 메모리 권한·호스트별 capability·Emergency Stop 검사와 중앙 전송을 사용한다. 보안 런타임 인자는 데이터 API 함수에 전달하지 않는다.
+- 격리 표준 라이브러리 회귀는 공용 401 재시도에서 정상 토큰 교환 1회와 승인 부재 시 네트워크 요청 0건을 검증했다. Windows 대상 pytest·Ruff, 외부 Google 호출과 GUI 연결은 이번 변경에 대해 미실행이다. 데이터 API의 직접 GET/POST는 다음 이관 범위다.
+- 사용자의 Windows 작업 트리에서 공용 Google 갱신 경로 회귀 29건 및 Ruff가 통과했다.
+
+### Phase 2.3.3 Google Tasks 데이터 조회 첫 경로 (2026-12-27 KST)
+
+- 정책 주입된 Google Tasks REST 동기화는 승인 대기 ID를 반환하며, 사용자별 `web:read` 호스트 권한과 계정 지문·승인 만료·Emergency Stop을 검사한 후에만 background sync를 시작한다. 기존 connect 자동 동기화는 이 경로에서 멈춰 승인 없는 요청을 방지한다. worker는 페이지마다 승인 조건을 다시 검사하며 데이터 GET은 중앙 정책의 공개 DNS/IP 고정·프록시 비사용·리디렉션 거부를 적용한다. 목록 ID는 URL 경로로 인코딩한다.
+- 격리 unittest에서 동기화 API의 승인 대기, 승인 전/취소/권한 거부/비상 정지/계정 변경 시 요청 전 차단, 정상 목록 2회 조회 및 쿼리 인코딩을 검증했다. 실제 Google 서비스와 Windows GUI는 미검증이다. Drive·Calendar·Contacts·Gmail 등 다른 서비스 데이터 API는 아직 직접 HTTP 호출을 사용한다.
+- Windows 대상 테스트에서 기존 `params` 키워드 전달 계약을 복구한 뒤 20건이 통과했다. Ruff와 `git diff --check`도 통과했다.
+
+### Phase 2.3.3 Google Drive 데이터 조회 첫 경로 (2026-12-27 KST)
+
+- 보안 정책을 주입한 REST의 Drive 동기화는 기존 자동 시작을 멈추고 승인 대기 ID를 반환한다. 승인 사용자의 `web:read` 권한(`www.googleapis.com`), 계정 지문, 만료 및 Emergency Stop을 승인 소비 전과 데이터 조회마다 재검사한다. 목록·문서 export GET은 고정된 Google 호스트에 중앙 정책 전송을 사용하며 파일 ID는 URL 경로로 인코딩한다.
+- export 단계의 `PolicyDenied`를 메타데이터 대체 문서로 숨기지 않도록 변경했다. 정책 없이 직접 생성한 Connector의 기존 동기화 API 계약은 유지한다. 격리 구문 검사·패치 적용 검사·`git diff --check`를 수행했으며 Windows 대상 pytest·Ruff와 실제 Google 서비스 연결은 아직 미검증이다.
+- Calendar·Contacts·Gmail의 데이터 API, Web Search, 기타 Connector/MCP 경로는 직접 HTTP가 남아 있다.
+- Windows Drive 대상 회귀 15건, Ruff 및 `git diff --check`가 통과했다. 경고 3건은 TestClient/FastAPI의 deprecated API이다.
+
+### Phase 2.3.3 Google Calendar 데이터 조회 첫 경로 (2026-12-28 KST)
+
+- 정책 주입된 REST에서 Calendar 연결 직후 자동 sync를 멈추고, 수동 sync의 서버 측 continuation을 등록한 뒤 승인 대기 ID를 반환한다. 승인 사용자 `web:read`(`www.googleapis.com`)·계정 지문·만료·Emergency Stop을 동기화 시작 전과 각 페이지 조회 전 확인한다. Calendar 목록·이벤트 조회는 중앙 정책의 DNS/IP 검증 및 프록시 미사용 전송을 거치며 calendar ID를 경로 인코딩한다.
+- 초대 수락·거절의 기존 직접 PATCH는 보안 정책이 주입된 인스턴스에서 승인 경로가 마련되기 전까지 요청 전에 차단한다. 정책 없는 기존 임베디드 API 계약은 유지한다. 실제 Google API나 운영 데이터는 호출하지 않았다. Windows pytest·Ruff는 아직 미실행이고 구문 검사·패치 적용 검사·`git diff --check`만 확인했다.
+- Calendar 초대 변경 전용 승인, Contacts/Gmail 데이터 API, Web Search와 다른 Connector/MCP의 직접 HTTP 호출은 남아 있다.
+- Windows 대상 Calendar 회귀 15건, Ruff 및 `git diff --check`가 통과했다. 실제 초대 변경은 수행하지 않았다.
+
+### Phase 2.3.3 Calendar 초대 변경 승인 경로 (2026-12-28 KST)
+
+- 정책 주입된 REST의 `POST /v1/connectors/gcalendar/events/respond`는 accept/decline, calendar ID, event ID, 계정 지문을 서버 측 continuation과 5분 승인에 묶는다. Trusted Desktop 승인 사용자가 `web:read`와 `web:write`를 모두 가진 경우에만 승인 후 이벤트를 읽고 `self` 참석자 1명과 ETag를 확인해 If-Match PATCH를 수행한다. GET/PATCH는 중앙 정책의 공개 IP 고정, proxy 우회 및 리디렉션 거부를 적용한다.
+- 기존 ProactiveAgent의 별도 승인 저장소는 Desktop trusted session 권한이 아니므로 그 경로의 Calendar accept/decline 실행은 실패 상태로 반환한다. 정책 없는 Connector의 직접 메서드는 기존 계약을 유지하므로 그 독립 실행 경로의 정책 통합은 아직 완료되지 않았다. `OutboundNetworkPolicy.request`에 `web:write`와 JSON body 전송을 추가했고 감사 기록에는 본문·토큰을 포함하지 않는다.
+- 실제 Google 계정·운영 서비스는 호출하지 않았다. 이번 변경은 Linux 구문/patch/diff 검사만 수행했으며 Windows pytest·Ruff, 실제 Desktop 승인 UX는 미검증이다. Contacts/Gmail 등의 직접 HTTP 호출은 남아 있다.
+- Windows에서 Calendar 초대 변경 및 관련 대상 회귀 33건, Ruff와 `git diff --check`가 통과했다. 실제 Desktop에서 Google 초대를 변경한 E2E는 여전히 미검증이다.
+
+### Phase 2.3.3 Google Contacts 데이터 조회 (2026-12-28 KST)
+
+- 정책 주입된 REST의 Contacts 연결 직후 자동 동기화를 멈추고 수동 sync를 trusted UI 일회성 승인에 묶는다. 승인 사용자에게 `people.googleapis.com`의 `web:read` 권한이 있어야 하며 계정 지문·승인 만료·Emergency Stop을 시작 전과 각 페이지에서 재검사한다. People API GET은 중앙 정책의 DNS/IP 검증, IP 고정, proxy 비사용, redirect 거부를 적용한다.
+- 정책이 없는 임베디드 Connector의 기존 직접 호출 계약은 유지한다. 실제 Google 계정·운영 데이터는 호출하지 않았다. 이번 수정은 구문/patch/diff 검사까지만 수행했고 Windows pytest·Ruff는 아직 미검증이다. Gmail 데이터 API와 Web Search/MCP 등 직접 HTTP 호출은 남아 있다.
+- Windows Contacts 대상 회귀 14건, Ruff 및 `git diff --check`가 통과했다. 실제 Google 계정 조회는 미검증이다.
+
+### Phase 2.3.3 Gmail 데이터 조회 (2026-12-28 KST)
+
+- 정책 주입된 REST의 Gmail 연결 직후 자동 sync를 멈추고 수동 동기화를 Trusted Desktop의 일회성 승인으로 등록한다. 승인 사용자 `web:read`(`gmail.googleapis.com`)·계정 지문·만료·Emergency Stop을 최초 조회, 각 메시지 조회 및 quota 재시도 직전에 확인한다. GET은 중앙 정책의 공개 IP 고정·proxy 비사용·리디렉션 거부를 적용한다.
+- 보관·휴지통 POST는 이번 읽기 승인에 포함되지 않는다. 정책 주입된 Gmail 인스턴스의 직접 메서드와 별도 ProactiveAgent 텍스트 승인 실행을 차단한다. 정책 없는 임베디드 Connector의 기존 호출 계약은 유지한다. 실제 Google 계정·운영 메일은 호출하지 않았다. Windows 대상 pytest·Ruff는 미검증이며 구문/패치/diff 검사를 먼저 수행했다.
+- Gmail 보관·삭제의 별도 승인/`web:write` 경로와 Web Search·MCP·기타 Connector의 직접 HTTP는 후속 범위다.
+- Windows Gmail 조회 회귀 43건, Ruff와 `git diff --check`가 통과했다. 실제 Google 계정 조회는 미검증이다.
+
+### Phase 2.3.3 Gmail 보관·휴지통 승인 (2026-12-28 KST)
+
+- 정책 주입된 REST의 `POST /v1/connectors/gmail/messages/action`은 `archive` 또는 `trash`, 메시지 ID 및 계정 지문을 서버 측 일회성 continuation에 묶는다. Trusted Desktop 승인 사용자의 `web:write`(`gmail.googleapis.com`)·계정·만료·Emergency Stop을 소비 전과 전송 직전에 다시 확인한다. 보관은 `INBOX` 라벨 제거 JSON POST, 휴지통은 메시지별 trash POST로 고정하고 중앙 정책의 DNS/IP 고정·proxy 비사용·리디렉션 거부를 적용한다.
+- ProactiveAgent의 별도 텍스트 승인은 Gmail 변경을 수행하지 않으며, 정책 주입된 직접 메서드도 이전처럼 차단한다. 비보안 임베디드 Connector 직접 호출의 기존 계약은 보존한다. 운영 메일·실제 Google 계정은 호출하지 않았다. 이번 변경은 구문/patch/diff 검사까지만 수행했고 Windows 대상 회귀·Ruff는 아직 미검증이다.
+- Web Search, MCP 동적 탐색, 기타 Connector HTTP, 실제 Gmail 사용자 승인 E2E가 후속 범위다.
+
+### Phase 2.3.3 Web Search 호출 경계 조사 (2026-12-28 KST)
+
+| 호출자 | 목적지 | 현재 정책 |
+|---|---|---|
+| `WebSearchTool._fetch_url` | 사용자 URL 및 최대 5회 리디렉션 | `check_ssrf` 후 `httpx.Client.get`; 중앙 정책/IP 고정 없음 |
+| `_youcom_search`, `_youcom_extract` | `api.you.com` 검색·URL 추출 | `httpx.get/post` 직접 호출. 추출은 원본 URL을 공급자에게 전달 |
+| `_serply_search` | `api.serply.io` | `httpx.get` 직접 호출 |
+| `_firecrawl_search`, `_firecrawl_extract` | 기본 API 또는 `FIRECRAWL_API_URL` | `httpx.post` 직접 호출. 추출은 원본 URL을 공급자에게 전달 |
+| `_tavily_search`, `_duckduckgo_search` | 공급자 SDK가 선택하는 목적지 | SDK 내부 전송. 중앙 정책 미연결 |
+
+- `jarvis serve`는 `web_search`를 기본 도구로 생성하지만 `SecurityContext.network_policy`를 주입하지 않는다. 기존 `network:fetch` capability 확인만으로 HTTP 목적지별 승인이나 IP 고정이 이루어지지 않는다. 실패한 검색 제공자는 DuckDuckGo SDK로 fallback할 수 있으므로 첫 제공자만 브로커로 변경해도 우회가 남는다.
+- URL 읽기는 엔진에 따라 You.com/Firecrawl 추출 API로 원본 URL을 먼저 보내고, 실패하면 로컬 fetch로 fallback한다. 따라서 URL 목적지와 추출 공급자 모두 승인 범위에 포함해야 한다. 현재 일반 검색·URL 읽기의 안전한 일회성 continuation이 없으므로 이번 조사에서 승인 없는 정책 플래그를 임의로 `True`로 설정하지 않았다.
+- You.com 추출 실패 경고에서 원본 URL을 제거했다. URL 쿼리에 들어간 자격 증명이 로그에 남을 수 있었기 때문이다. 외부 요청·운영 데이터는 사용하지 않았고, 웹 전체 정책 이관은 아직 완료되지 않았다.
+- 사용자의 Windows 작업 트리에서 Web Search 대상 회귀 119건, Ruff, `git diff --check`가 통과했다.
+
+### Phase 2.3.3 보호된 You.com 검색 첫 경로 (2026-12-28 KST)
+
+- `jarvis serve`의 보안 컨텍스트를 `web_search` 인스턴스에 전달하고, FastAPI 앱의 동일한 승인 관리자와 일회성 실행 등록소를 연결했다. Chat 도구 호출은 서버 측에서 쿼리와 결과 수를 승인 해시에 묶고 `pending_approval`을 반환한다. 승인 창은 전송할 검색 쿼리와 결과 수를 포함한 대상 URL을 표시한다. Trusted Desktop 승인 뒤 사용자 `internet:search` 권한(`api.you.com`), Emergency Stop과 만료를 확인하고 승인을 소비한다.
+- 첫 경로는 You.com 검색 GET만 중앙 `OutboundNetworkPolicy.request()`로 전송한다. 공개 DNS 검증·IP 고정·프록시 비사용·리디렉션 거부와 구조화된 목적지 감사가 적용된다. 보호된 도구의 URL 읽기, You.com/Firecrawl 추출, Tavily·DDGS·Serply·Firecrawl 검색은 승인과 전송 범위가 정의될 때까지 요청 전에 거부한다. 보안 컨텍스트가 없는 기존 독립 `WebSearchTool` 호출 계약은 유지한다.
+- 격리 표준 라이브러리 회귀 5건과 구문 검사·`git diff --check`가 통과했다. 이 실행 환경에는 pytest·Ruff가 없어 Windows 회귀는 아직 필요하다. 실제 외부 검색, 승인 창 클릭, 운영 서비스 호출은 수행하지 않았다. 관리자 권한 없는 별도 채널 도구는 승인 등록소가 없어 요청 전에 거부한다.
+- 사용자의 Windows 작업 트리에서 대상 pytest 152건이 통과했고 FastAPI/Starlette 폐기 예정 API 경고 77건이 출력됐다. Ruff는 신규 테스트 파일의 `socket`·`unittest` import 순서 1건을 지적했으며, 다음 수정에서 정렬했다. Windows에서 Ruff 재검증은 아직 필요하다. `git diff --check`는 통과했다.
+- 사용자가 Ruff `--fix` 후 전체 변경 파일 Ruff와 `git diff --check` 통과를 확인했다. 실제 You.com 외부 요청이나 GUI 승인 클릭은 아직 수행하지 않았다.
+
+### Phase 2.3.3 보호된 직접 URL 읽기 (2026-12-28 KST)
+
+- 보안 프로필의 `web_search`가 URL을 받으면 서버 측 원본 질의·정규화 URL을 일회성 승인 인자에 묶고 정확한 URL을 승인 창에 표시한다. 승인된 Desktop 사용자의 목적지 호스트별 `web:read` 권한, 만료 및 Emergency Stop을 검사한 뒤 중앙 `OutboundNetworkPolicy.request()`를 사용해 검증 공개 IP로 GET한다. 기존 HTML/PDF 텍스트 처리 계약은 공통 함수로 재사용한다.
+- 검증되지 않은 리디렉션은 전송 계층이 거부한다. 최종 URL을 읽으려면 새 주소에 대해 별도 승인이 필요하다. 보안 프로필에서는 You.com/Firecrawl 외부 추출 API로 사용자 URL을 전달하지 않고 SDK/기존 HTTPX 직접 fetch로 fallback하지 않는다. URL 자격 증명은 승인 요청 전에 거부한다. 현재 URL 첫 연결·리디렉션 차단·사설 DNS·허용 목록 밖 호스트의 요청 전 차단을 모의 연결로 확인했다.
+- 격리 표준 라이브러리 회귀 10건과 구문 검사·`git diff --check`가 통과했다. 이 환경에는 pytest·Ruff가 없어 Windows 회귀는 미실행이다. 실제 외부 URL/운영 서비스와 GUI 승인 클릭은 수행하지 않았다. 제공자별 검색/추출 추가 경로는 별도 과제다.
+- 사용자의 Windows 작업 트리에서 대상 pytest 136건, Ruff와 `git diff --check`가 통과했다. 실제 외부 URL 읽기와 GUI 승인은 여전히 미검증이다.
+
+### Phase 2.3.3 보호된 Serply 검색 (2026-12-28 KST)
+
+- Serply 검색은 기존 You.com과 같은 서버 소유 일회성 승인 경계를 사용한다. 쿼리·결과 수·제공자가 승인 해시에 묶이고, 승인 창은 검색어가 포함된 `api.serply.io` 대상 URL과 설정된 두 글자 지역 코드를 표시한다. 승인 Desktop 사용자의 `internet:search`(`api.serply.io`) 권한, 만료, Emergency Stop을 재검사한 뒤 고정 Serply 검색 GET을 중앙 `OutboundNetworkPolicy.request()`에 보낸다.
+- 승인 전·취소·키 부재·권한 거부에는 외부 요청이 없다. 모의 공개 DNS의 검증 IP로 직접 전송하므로 프록시 환경변수를 사용하지 않는다. 구조화 감사 기록은 공급자 키, 쿼리, 응답 본문 없이 호출 종류·capability·판정·사유를 기록한다. 실패 시 DuckDuckGo SDK로 fallback하지 않는다. URL 추출과 Tavily·DDGS·Firecrawl은 보호된 실행에서 계속 차단한다.
+- 격리 표준 라이브러리 회귀 13건과 구문 검사·`git diff --check`가 통과했다. Windows pytest·Ruff와 실제 공급자/GUI 검증은 아직 미실행이다. 운영 자격 증명이나 실제 외부 API는 사용하지 않았다.
+- 사용자의 Windows 작업 트리에서 Serply 대상 pytest 139건, Ruff와 `git diff --check`가 통과했다. 실제 Serply API 및 GUI 승인 클릭은 미검증이다.
+
+### Phase 2.3.3 보호된 Firecrawl 고정 검색 (2026-12-28 KST)
+
+- 기본 `https://api.firecrawl.dev/v2/search`에 API 키가 있을 때만 서버 소유 일회성 검색 승인을 등록한다. 승인 창의 사유에 검색어를 표시하고 POST 목적지를 고정한다. 승인한 Desktop 사용자의 `internet:search`(`api.firecrawl.dev`)·만료·Emergency Stop을 확인한 뒤 중앙 전송으로 JSON POST를 보낸다. 결과 포맷과 credits 메타데이터는 기존 계약을 유지한다.
+- 보안 프로필에서는 커스텀/자체 호스팅 Firecrawl URL(기존 Basic Auth URL 포함)과 키 없는 설정을 요청 전에 차단한다. 직접 URL 추출은 활성화하지 않으며 Tavily·DDGS SDK fallback도 사용하지 않는다. 격리 모의 전송에서 공개 IP 고정·프록시 변수 비사용, 감사 기록의 API 키·검색어·본문 미기록을 확인했다.
+- 격리 표준 라이브러리 회귀 17건과 구문 검사·`git diff --check`가 통과했다. Windows pytest·Ruff와 실제 Firecrawl 서비스/GUI는 미검증이다. 운영 키·서비스는 호출하지 않았다.
+- 사용자의 Windows 작업 트리에서 Firecrawl 대상 pytest 143건, Ruff 및 `git diff --check`가 통과했다. 실제 Firecrawl 외부 호출과 GUI 승인은 미검증이다.
+
+### Phase 2.3.3 NativeOpenHands 자동 URL 읽기 경계 (2026-12-28 KST)
+
+- NativeOpenHands의 암묵적 URL 미리읽기가 새 `WebSearchTool()`을 생성해 보안 컨텍스트에서 직접 HTTP를 호출할 수 있는 경로를 확인했다. 앱이 중앙 네트워크 정책을 agent executor에 전달하고, 미리읽기도 그 정책이 적용된 도구를 사용하도록 바꿨다. 승인 재개 정보가 없는 이 암묵적 작업은 외부 요청 전에 거부한다. 기존 보안 컨텍스트 없는 독립 실행 동작은 보존한다.
+- 격리 수동 회귀에서 `network:fetch`가 허용돼도 직접 HTTP와 고정 IP 전송 호출이 모두 0건임을 확인했다. 구문 검사는 통과했다. Windows pytest/Ruff는 아직 미실행이다. Hybrid Agent가 별도 생성하는 검색 도구 경로는 후속 정책 연결 대상이다.
+- 사용자의 Windows 작업 트리에서 NativeOpenHands·Web Search 대상 50건, Ruff 및 `git diff --check`가 통과했다.
+
+### Phase 2.3.3 Hybrid Tavily 도구 경계 (2026-12-28 KST)
+
+- Hybrid Agent의 표준 `run()` 안에서 생성하는 `WebSearchTool`에 보호 프로필을 적용했다. `network:fetch` 권한을 가진 실행에서도 승인 브리지가 없는 암묵적 Tavily 검색은 외부 HTTP 전에 거부한다. 비보호 독립 실행의 기존 검색 계약은 유지하며, 보호 실행의 차단 판단은 중앙 정책 감사에 남긴다.
+- 격리 `unittest` 1건, 구문 검사와 모의 HTTP 호출 0건을 확인했다. Windows 대상 pytest/Ruff는 미실행이다. provider 호스팅 검색과 Hybrid의 별도 `requests` 전송은 이 범위에 포함되지 않으며 후속 경계로 남는다.
+- 사용자의 Windows 작업 트리에서 Hybrid 대상 pytest 35건, Ruff 및 `git diff --check`가 통과했다. FastAPI/Starlette 폐기 예정 API 경고 77건이 출력됐다.
+
+### Phase 2.3.3 SkillOrchestra retriever 직접 POST 경계 (2026-12-28 KST)
+
+- SkillOrchestra `run_search`의 설정된 `retriever_url`은 `network:fetch` 확인 뒤 `requests.post`를 직접 호출했다. 보호된 agent에서 승인 브리지가 없는 이 검색을 요청 전에 차단하고, 앱 소유 네트워크 정책이 있으면 대상·쿼리·본문 없이 `approval_bridge_unavailable`을 감사한다. 정책 없는 독립 실행의 기존 POST 인자와 결과 처리는 유지한다.
+- 격리 모의 실행에서 보호 호출 POST 0건과 감사 1건을 확인했다. 이 환경에는 pytest·Ruff·requests가 없어 Windows 대상 회귀와 Ruff가 필요하다. provider 호스팅 검색과 별도 Hybrid HTTP 호출은 여전히 조사 대상이다.
+- 사용자의 Windows 작업 트리에서 대상 pytest 11건, Ruff 및 `git diff --check`가 통과했다.
+
+### Phase 2.3.3 Hybrid provider 호스팅 검색 경계 (2026-12-28 KST)
+
+- 보호된 Hybrid 표준 `run()`에서 Anthropic web_search 단일/반복 호출, OpenAI Responses 호스팅 검색, Gemini Google Search grounding을 SDK 호출 전에 거부하도록 연결했다. 앱 소유 네트워크 정책이 있으면 쿼리·프롬프트·자격증명 없이 차단 사유를 감사한다. 일반 텍스트 모델 호출과 정책 없는 독립 실행의 기존 계약은 유지한다.
+- 격리 `unittest` 1건의 4개 공급자 분기에서 SDK import 전에 `PolicyDenied`와 감사 4건을 확인했다. Windows pytest/Ruff는 아직 미실행이다. 이 경계는 Hybrid 표준 실행에 한정되며 직접 헬퍼 호출, 외부 SDK 자체 호출, 다른 Connector HTTP는 계속 남아 있다.
+- 사용자의 Windows 작업 트리에서 대상 pytest 19건 및 하위 테스트 4건, Ruff와 `git diff --check`가 통과했다.
+
+### Phase 2.3.3 Spotify·Strava 레거시 OAuth/Sync 경계 (2026-12-28 KST)
+
+- 보안 프로필의 `/v1/connectors/{id}/connect`에서 Spotify·Strava의 직접 코드 교환/토큰 처리 경로를 확인했다. client credential 쌍을 저장하는 기존 OAuth 시작 계약은 유지하고, 직접 교환이 가능한 단일 코드·토큰 입력만 승인된 OAuth callback 경로로 유도하며 HTTP 전에 거부한다.
+- 같은 두 Connector의 연결 직후 자동 동기화와 수동 `/sync`는 권한·승인·중앙 정책을 통과하는 읽기 경로가 아직 없어 시작 전에 차단한다. 차단 감사에는 자격증명·응답 본문을 남기지 않는다. 비보호 독립 실행은 기존 동작을 유지한다.
+- 격리 FastAPI 회귀 2건은 승인되지 않은 코드/토큰/Sync에서 외부 실행이 0건임을 확인했다. Windows pytest/Ruff와 실서비스 호출은 미실행이다. 이 변경은 해당 두 Connector의 보호 모드 동기화를 활성화하지 않는다.
+- 사용자의 Windows 작업 트리에서 대상 pytest 21건과 하위 테스트 6건, Ruff 및 `git diff --check`가 통과했다.
+
+### Phase 2.3.3 Spotify·Strava 승인된 읽기 (2026-12-29 KST)
+
+- 두 Connector의 수동 `/sync`를 앱의 일회성 승인/재개 경로로 연결했다. 고정 API 호스트·Connector·액세스 토큰 해시를 승인 요청에 묶고, Desktop 사용자의 호스트별 `web:read`, 만료, Emergency Stop, 계정 변경을 재개 전과 백그라운드 HTTP 직전에 다시 검사한다. 보호 실행의 원래 `.sync()`는 승인 없이 거부한다.
+- 승인된 GET은 중앙 정책의 DNS 공개 IP 검증·IP 고정·프록시 비사용·리디렉션 거부와 구조화 감사에 따른다. 인자와 토큰 본문은 감사에 저장하지 않는다. 보안 정책 없는 기존 독립 동기화 계약은 유지한다. 일반 `/connect`의 자동 Sync 차단은 유지한다.
+- 격리 FastAPI 회귀 3건에서 승인 전·취소·재생·계정 변경·권한 거부·만료·비상 정지의 요청 0건과 승인 후 고정 호스트 요청을 확인했다. Windows pytest/Ruff와 실제 서비스 호출은 미실행이다. Strava 토큰 갱신은 이 읽기 경로에 포함하지 않았으며 별도 승인 경계가 필요하다.
+
+### Phase 2.3.3 Spotify·Strava 직접 OAuth callback 경계 (2026-12-29 KST)
+
+- 승인된 REST OAuth callback과 별도로 Connector 객체의 `handle_callback(code)`가 `_exchange_token`을 직접 호출할 수 있었다. 앱 정책이 연결된 객체에서는 코드 교환 전에 거부하고 `trusted_callback_required`를 자격증명·코드 없이 감사한다. 정책 없는 독립 실행의 기존 callback 계약은 보존한다.
+- 격리 테스트에서 두 Connector의 보호된 직접 호출이 토큰 교환 0건으로 차단되는 것을 확인했다. Windows 대상 회귀와 Ruff는 아직 미실행이다. 사용되지 않는 Strava refresh helper와 Google의 독립 OAuth flow는 후속 범위다.
+
+### Phase 2.3.3 Connector 임베딩의 로컬 HTTP 경계 (2026-12-29 KST)
+
+- Strava `_strava_refresh_token`은 현재 호출자가 없고 Google `run_oauth_flow`는 보호된 REST 경로의 호출자가 없다. 실제 Connector 동기화의 `default_embedder()`는 Ollama `requests` 호출이 프록시 환경변수와 리디렉션을 따를 수 있었다.
+- 보호된 Connector 동기화에는 앱의 `OutboundNetworkPolicy`를 전달한다. `/api/tags` 및 `/api/embeddings`는 configured loopback Ollama endpoint 검사 후 프록시 환경을 무시하고 리디렉션을 거부한다. 로컬 프로브·임베딩 실패는 기존처럼 사용 불가/`None`으로 처리한다. 독립 실행의 기존 원격 호스트 설정은 유지한다.
+- 격리 회귀 3건에서 원격·사설 IP·URL 자격증명 차단, 프록시 비사용, 리디렉션 거부, 정상 루프백 결과와 내용 비포함 감사 기록을 확인했다. Windows 대상 pytest/Ruff는 아직 미실행이다. 동기화 외부의 query-side 임베딩 및 다른 Ollama 클라이언트는 별도 경로다.
+
+### Phase 2.3.3 Research 조회 임베딩 정책 연결 (2026-12-29 KST)
+
+- `/api/research`는 매 요청 `OllamaEmbedder()`를 새로 만들었으며 보호된 앱의 중앙 정책을 전달하지 않았다. 앱이 소유한 `OutboundNetworkPolicy`를 `app.state`를 통해 연구 라우트와 임베딩 인스턴스에 전달한다. 별도 독립 실행의 임베딩 생성은 기존 호출 계약을 유지한다.
+- HTTP 클라이언트의 루프백/프록시/리디렉션 검사는 앞선 임베딩 경계를 재사용한다. 앱 정책이 있는 연구 요청은 조회 쿼리의 임베딩 전송에도 같은 로컬 제한을 받는다. Windows 대상 연구 라우트와 보안 factory 회귀, Ruff는 아직 미실행이다.
+
+### Phase 2.3.3 Ollama 추론 클라이언트 Local-Only 전송 경계 (2026-12-29 KST)
+
+- 실제 `OllamaEngine`의 동기 `httpx.Client`와 스트리밍 `httpx.AsyncClient`는 프록시 환경변수를 따를 수 있었다. Local-Only 래퍼는 엔진·모델 이름을 검사했지만 직접 Ollama 주소의 원격 호스트나 URL 자격증명을 차단하지 않았다.
+- 직접 Ollama 엔진을 Local-Only로 감쌀 때 주소를 HTTP 루프백 IP로 고정하고 두 클라이언트의 환경 프록시를 비활성화한다. 리디렉션은 허용하지 않는다. 요청 전 주소 변경을 다시 검사한다. 독립 실행의 원격 Ollama 설정은 유지하며 MultiEngine 내부 Ollama 경로는 별도 후속 검사 대상이다.
+- 격리 `unittest` 3건에서 원격·사설 IP·URL 자격증명·잘못된 포트가 요청 전에 차단되고 동기·비동기 클라이언트에 프록시 비사용 설정이 전달됨을 확인했다. Windows 대상 pytest/Ruff와 운영 Ollama 호출은 미실행이다.
+
+### Phase 2.3.3 MultiEngine 발견·재라우팅 Local-Only 경계 (2026-12-29 KST)
+
+- CLI는 초기 엔진의 `setup_security` 이후 `discover_engines`로 다른 엔진을 수집해 MultiEngine을 생성했다. 발견 시 Ollama `health()`는 보안 래핑 전에 호출될 수 있었고, 새 MultiEngine은 초기 Local-Only 엔진 래퍼 밖에서 생성됐다. 환경에 클라우드 키가 있으면 별도 CloudEngine 상태 확인도 실행될 수 있었다.
+- Local-Only 프로필에서는 발견용 Ollama 엔진을 상태 확인 전에 루프백·프록시 제한으로 설정하고, MultiEngine을 만든 뒤 전체 모델 라우팅에도 Local-Only 래퍼를 적용한다. 클라우드 키로 시작하는 별도 상태 확인과 클라우드 엔진 추가를 생략한다. 보호되지 않은 기존 발견 경로는 유지한다.
+- 격리 테스트 5건에서 발견 전 원격 Ollama 주소 차단과 루프백 고정, MultiEngine의 모델·호스팅 재라우팅 차단을 확인했다. Windows 대상 CLI/Discovery/MultiEngine 회귀와 Ruff는 미실행이다. 다른 로컬 호환 엔진(vLLM·LM Studio 등)의 주소·프록시 검사와 다른 초기화 경로는 후속 과제다.
+- Windows 대상 회귀에서 엔진 등록소에 의존하던 테스트를 격리한 뒤 35건과 하위 테스트 4건이 통과했다. Ruff와 `git diff --check`도 통과했다.
+
+### Phase 2.3.3 프로그램 방식 MultiEngine Ollama 경계 (2026-12-29 KST)
+
+- Local-Only 래퍼에 전달된 MultiEngine의 Ollama 자식은 래퍼 생성 시 루프백·프록시 제한으로 고정하고, 모델 라우팅 직전과 목록/상태 확인 전에 주소 변경을 재검사한다. 호스팅 엔진이 자식 목록에 있으면 래퍼 생성을 거부한다.
+- 격리 unittest 7건 통과. Windows 대상 회귀와 Ruff는 미실행이다. MultiEngine 생성자 자체의 `list_models()`는 래퍼 생성 전에 실행되므로, 프로그램 방식 호출자는 생성 전에 엔진의 전송 경계를 설정해야 한다. 다른 로컬 호환 엔진의 주소·프록시 제한도 후속 범위다.
+- Windows 대상 회귀 37건, 하위 테스트 4건, Ruff 및 `git diff --check` 통과.
+
+### Phase 2.3.3 MultiEngine 생성 전 모델 조회 경계 (2026-12-29 KST)
+
+- Local-Only CLI의 MultiEngine 생성에 정책을 전달하고 생성자의 첫 `list_models()` 전에 호스팅 자식 엔진을 거부하고 Ollama 자식을 루프백으로 고정한다. 이후 재조회, 캐시된 모델 실행, 상태 확인 직전에도 정책과 Ollama 주소를 다시 검사한다. 별도로 만드는 MultiEngine에는 `local_only_policy`를 명시적으로 전달해야 생성 전 경계를 적용한다.
+- 격리 unittest 9건 통과. Windows 대상 회귀·Ruff는 미실행이다. vLLM·LM Studio 등 다른 로컬 호환 엔진의 실제 주소·프록시 검사는 아직 적용되지 않았다.
+- Windows 대상 회귀 39건, 하위 테스트 4건, Ruff 및 `git diff --check` 통과. 최초 Ruff 줄 길이 오류 2건은 테스트 파일 포맷으로 해결했다.
+
+### Phase 2.3.3 vLLM·LM Studio Local-Only 전송 경계 (2026-12-29 KST)
+
+- 두 엔진의 공통 OpenAI 호환 HTTP 클라이언트에서 Local-Only 주소를 루프백 IP로 고정하고 환경 프록시·리디렉션을 끈다. 초기 발견과 MultiEngine 생성의 모델 목록 조회 전에 원격·URL 자격증명을 차단한다. 직접 래퍼와 모델 재조회·실행 전에 주소 변경을 재검사한다. 승인되지 않은 키·본문을 별도로 기록하지 않는다.
+- 격리 unittest 4건 통과. Windows 대상 회귀와 Ruff는 미실행이다. 공통 엔진의 다른 등록 키는 아직 이 Local-Only 가드를 연결하지 않았으며, 운영 vLLM·LM Studio 요청도 실행하지 않았다.
+- Windows 대상 pytest 98건, 하위 테스트 10건, Ruff 및 `git diff --check`가 통과했다. 운영 서버 호출은 미실행이다.
+
+### Phase 2.3.3 서버 동적 MCP HTTP 탐색 경계 (2026-12-29 KST)
+
+- Agent Manager가 설정에서 동적으로 생성하는 MCP Streamable HTTP 전송에 앱 소유 `OutboundNetworkPolicy`와 `allow_external=False`를 전달한다. 정책이 있는 서버에서는 최초 initialize를 포함한 모든 POST의 목적지를 요청 전에 검사한다. 외부 MCP의 별도 capability·사용자 승인 재개 경로가 없어 기본 거부를 유지한다. 설정 기반 stdio와 정책 없는 임베디드 실행 계약은 유지한다.
+- 전송의 정책 판단을 `mcp.transport`로 구조화 감사하며 URL 쿼리·자격증명·요청 본문은 감사 필드에 기록하지 않는다. 새 격리 테스트는 URL 자격증명·외부·루프백 대상을 모두 HTTP 전에 차단하고 기존 서버 캐시·종료 회귀를 대상으로 삼는다. Windows 대상 pytest·Ruff는 아직 미실행이다.
+- Windows 대상 pytest 47건, Ruff와 `git diff --check` 통과. 외부 MCP 승인·재개 경로는 아직 연결하지 않았고 기본 거부를 유지한다.
+
+### Phase 2.3.3 MCP 고정 IP 전송 기반 (2026-12-29 KST)
+
+- MCP 보호 전송은 이전에 목적지를 `validate`한 후 일반 `httpx.Client.post()`에서 DNS를 다시 조회했다. 정책이 주입된 전송의 모든 POST를 중앙 `OutboundNetworkPolicy.request()`로 바꿔, 승인된 외부 전송을 나중에 열더라도 DNS의 공개 IP 판정·IP 고정·프록시 비사용·리디렉션 거부가 같은 요청에 적용되게 했다. 정책 없는 임베디드 HTTP 클라이언트 계약은 유지한다.
+- 외부 접근은 아직 `allow_external=False`이며 사용자 승인 재개·MCP 도구별 권한 검사는 미구현이다. 격리 수동 점검에서 기본 거부와 공개 IP 고정 허용을 모의 전송으로 확인했다. Windows 대상 MCP 회귀·Ruff는 미실행이다.
+- Windows 대상 회귀 56건, Ruff 및 `git diff --check` 통과(사용자 실행 결과).
+
+### Phase 2.3.3 동적 MCP 정책 누락 기본 거부 (2026-12-29 KST)
+
+- 관리 에이전트의 동적 MCP 탐색은 앱 소유 OutboundNetworkPolicy가 없을 때 HTTP 전송을 생성하지 않는다. 일반 임베디드 StreamableHTTPTransport 계약은 유지하며, 명시적 앱 정책이 있는 경우 기존 목적지 검사를 그대로 적용한다.
+- 정책 누락 시 전송·클라이언트 생성 0건 회귀를 추가했다. Windows 대상 회귀·Ruff는 사용자 환경에서 확인 대기 중이다. 외부 MCP 승인 재개와 도구별 호출 권한은 후속 작업이다.

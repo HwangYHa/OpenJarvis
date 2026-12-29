@@ -114,9 +114,25 @@ def tavily_search_context(
     max_results: int = 5,
 ) -> Dict[str, Any]:
     """Run OpenJarvis WebSearchTool and return accounting-friendly metadata."""
+    from openjarvis.security.personal import OutboundNetworkPolicy
     from openjarvis.tools.web_search import WebSearchTool
 
-    tool = WebSearchTool(max_results=max_results)
+    # Hybrid paradigms construct a fresh tool rather than using the app's
+    # registered one. A capability grant alone must not enable direct SDK I/O.
+    protected = bool(getattr(_TRACE_STATE, "protected_outbound", False))
+    network_policy = (
+        getattr(_TRACE_STATE, "network_policy", None) or OutboundNetworkPolicy()
+        if protected
+        else None
+    )
+    tool = WebSearchTool(max_results=max_results, network_policy=network_policy)
+    if network_policy is not None:
+        network_policy.record_decision(
+            "hybrid_tavily_search",
+            "internet:search",
+            "denied",
+            "approval_bridge_unavailable",
+        )
     res = tool.execute(query=query, max_results=max_results)
     meta = dict(res.metadata or {})
     engine = str(meta.get("engine") or "unknown")
@@ -166,6 +182,23 @@ def web_search_cfg(method_cfg: Optional[Dict[str, Any]]) -> Tuple[bool, int]:
 # tasks in the runner's ThreadPoolExecutor don't stomp each other's trace.
 
 _TRACE_STATE = threading.local()
+
+
+def _require_hosted_search_approval() -> None:
+    """Reject provider-hosted search before an SDK can transmit the prompt."""
+    if not getattr(_TRACE_STATE, "protected_outbound", False):
+        return
+    from openjarvis.security.personal import PolicyDenied
+
+    policy = getattr(_TRACE_STATE, "network_policy", None)
+    if policy is not None:
+        policy.record_decision(
+            "hybrid_hosted_search",
+            "internet:search",
+            "denied",
+            "approval_bridge_unavailable",
+        )
+    raise PolicyDenied("Hosted web search requires a trusted approval bridge")
 
 
 def _trace_events() -> Optional[List[Dict[str, Any]]]:
@@ -466,6 +499,12 @@ class LocalCloudAgent(BaseAgent):
         sustained Anthropic 529 "Overloaded" windows when many cells share
         Opus quota.
         """
+        if tools and any(
+            str(tool.get("type", "")).startswith("web_search")
+            for tool in tools
+            if isinstance(tool, dict)
+        ):
+            _require_hosted_search_approval()
         import anthropic
 
         client = anthropic.Anthropic(timeout=timeout, max_retries=max_retries)
@@ -889,6 +928,12 @@ class LocalCloudAgent(BaseAgent):
         (paradigms that want client tools should call ``_call_anthropic``
         directly and handle their own dispatch).
         """
+        if tools and any(
+            str(tool.get("type", "")).startswith("web_search")
+            for tool in tools
+            if isinstance(tool, dict)
+        ):
+            _require_hosted_search_approval()
         import anthropic
 
         client = anthropic.Anthropic(timeout=timeout, max_retries=max_retries)
@@ -1014,6 +1059,7 @@ class LocalCloudAgent(BaseAgent):
         output. Token usage is summed from ``response.usage``
         (``input_tokens`` / ``output_tokens``).
         """
+        _require_hosted_search_approval()
         from openai import OpenAI
 
         del max_turns  # Responses API resolves search server-side in one call.
@@ -1142,6 +1188,7 @@ class LocalCloudAgent(BaseAgent):
         0 when no grounding metadata is present (the model answered without
         searching).
         """
+        _require_hosted_search_approval()
         from google import genai
         from google.genai import types
 
@@ -1338,6 +1385,13 @@ class LocalCloudAgent(BaseAgent):
         t0 = time.time()
         events = _open_trace()
         counts = _open_call_counts()
+        previous_protected = getattr(_TRACE_STATE, "protected_outbound", None)
+        previous_network_policy = getattr(_TRACE_STATE, "network_policy", None)
+        _TRACE_STATE.protected_outbound = (
+            getattr(self, "_capability_policy", None) is not None
+            or getattr(self, "_network_policy", None) is not None
+        )
+        _TRACE_STATE.network_policy = getattr(self, "_network_policy", None)
         meta: Dict[str, Any]
         answer: str = ""
         soft_reason: Optional[str] = None
@@ -1376,6 +1430,14 @@ class LocalCloudAgent(BaseAgent):
             )
             _close_trace()
             _close_call_counts()
+            if previous_protected is None:
+                delattr(_TRACE_STATE, "protected_outbound")
+            else:
+                _TRACE_STATE.protected_outbound = previous_protected
+            if previous_network_policy is None:
+                delattr(_TRACE_STATE, "network_policy")
+            else:
+                _TRACE_STATE.network_policy = previous_network_policy
         meta.setdefault("latency_s", time.time() - t0)
         if soft_reason is not None:
             self._emit_turn_end(soft_error=soft_reason)

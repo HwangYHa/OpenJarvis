@@ -19,7 +19,11 @@ from typing import Any, Callable, Dict
 
 import httpx
 
-from openjarvis.connectors.oauth import load_tokens, save_tokens
+from openjarvis.connectors.oauth import (
+    load_tokens,
+    refresh_google_token,
+    save_tokens,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +41,24 @@ def current_access_token(credentials_path: str) -> str:
     return tokens.get("access_token", tokens.get("token", ""))
 
 
-def refresh_access_token(credentials_path: str) -> str:
+def oauth_refresh_options(connector: Any) -> Dict[str, Any]:
+    """Pass the app's explicit refresh authority without changing API kwargs."""
+    network_policy = getattr(connector, "_oauth_network_policy", None)
+    if network_policy is None:
+        return {}
+    return {
+        "network_policy": network_policy,
+        "refresh_leases": getattr(connector, "_oauth_refresh_leases", None),
+        "capability_policy": getattr(connector, "_oauth_capability_policy", None),
+        "emergency_stop": getattr(connector, "_oauth_emergency_stop", None),
+    }
+
+
+def refresh_access_token(
+    credentials_path: str, *, network_policy: Any = None,
+    refresh_leases: Any = None, capability_policy: Any = None,
+    emergency_stop: Any = None,
+) -> str:
     """Exchange the stored refresh_token for a fresh access_token and persist it.
 
     Returns the new access_token. Raises :class:`GoogleAuthError` when the
@@ -58,6 +79,18 @@ def refresh_access_token(credentials_path: str) -> str:
             "Stored Google credentials are missing refresh_token / client_id / "
             "client_secret; re-run the connector OAuth flow to mint a full token."
         )
+
+    if network_policy is not None:
+        new_token = refresh_google_token(
+            credentials_path, network_policy=network_policy,
+            refresh_leases=refresh_leases, capability_policy=capability_policy,
+            emergency_stop=emergency_stop,
+        )
+        if not new_token:
+            raise GoogleAuthError(
+                "Google token refresh failed; reconnect this account."
+            )
+        return new_token
 
     resp = httpx.post(
         _GOOGLE_TOKEN_ENDPOINT,
@@ -96,6 +129,10 @@ def call_with_refresh(
     api_fn: Callable[..., Dict[str, Any]],
     credentials_path: str,
     *args: Any,
+    network_policy: Any = None,
+    refresh_leases: Any = None,
+    capability_policy: Any = None,
+    emergency_stop: Any = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     """Invoke ``api_fn(token, *args, **kwargs)`` with one-shot 401 auto-refresh.
@@ -118,7 +155,12 @@ def call_with_refresh(
             "Google returned 401 on %s — refreshing access token and retrying.",
             getattr(api_fn, "__name__", "<api_fn>"),
         )
-        new_token = refresh_access_token(credentials_path)
+        new_token = refresh_access_token(
+            credentials_path, network_policy=network_policy,
+            refresh_leases=refresh_leases,
+            capability_policy=capability_policy,
+            emergency_stop=emergency_stop,
+        )
         return api_fn(new_token, *args, **kwargs)
 
 
@@ -126,5 +168,6 @@ __all__ = [
     "GoogleAuthError",
     "current_access_token",
     "refresh_access_token",
+    "oauth_refresh_options",
     "call_with_refresh",
 ]

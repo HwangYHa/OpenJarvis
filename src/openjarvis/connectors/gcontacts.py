@@ -7,13 +7,17 @@ to make them trivially mockable in tests.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import time
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional
 
 import httpx
 
 from openjarvis.connectors._stubs import BaseConnector, Document, SyncStatus
-from openjarvis.connectors.google_auth import call_with_refresh
+from openjarvis.connectors.google_auth import call_with_refresh, oauth_refresh_options
 from openjarvis.connectors.oauth import (
     GOOGLE_ALL_SCOPES,
     build_google_auth_url,
@@ -24,6 +28,7 @@ from openjarvis.connectors.oauth import (
 )
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
 from openjarvis.core.registry import ConnectorRegistry
+from openjarvis.security.personal import PolicyDenied
 from openjarvis.tools._stubs import ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -43,6 +48,7 @@ def _gcontacts_api_list(
     token: str,
     *,
     page_token: Optional[str] = None,
+    network_policy: Any = None,
 ) -> Dict[str, Any]:
     """Call the People API ``people/me/connections`` endpoint.
 
@@ -66,12 +72,16 @@ def _gcontacts_api_list(
     if page_token:
         params["pageToken"] = page_token
 
-    resp = httpx.get(
-        f"{_GCONTACTS_API_BASE}/people/me/connections",
-        headers={"Authorization": f"Bearer {token}"},
-        params=params,
-        timeout=30.0,
-    )
+    url = f"{_GCONTACTS_API_BASE}/people/me/connections"
+    headers = {"Authorization": f"Bearer {token}"}
+    if network_policy is None:
+        resp = httpx.get(url, headers=headers, params=params, timeout=30.0)
+    else:
+        resp = network_policy.request(
+            "GET", url, capability="web:read", allow_external=True,
+            configured_host="people.googleapis.com", audit_source="gcontacts.read",
+            headers=headers, params=params, timeout=30.0,
+        )
     resp.raise_for_status()
     return resp.json()
 
@@ -132,6 +142,27 @@ def _format_contact(person: Dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 # GContactsConnector
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _ReadGrant:
+    user_id: str
+    credentials_hash: str
+    expires_at: float
+
+
+class _ApprovedContactsSync:
+    """Bind the trusted user and account to one background sync."""
+
+    def __init__(self, connector: GContactsConnector, grant: _ReadGrant) -> None:
+        self._connector = connector
+        self._grant = grant
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector, name)
+
+    def sync(self, *, since=None, cursor=None) -> Iterator[Document]:
+        yield from self._connector._sync_core(self._grant, since=since, cursor=cursor)
 
 
 @ConnectorRegistry.register("gcontacts")
@@ -219,6 +250,75 @@ class GContactsConnector(BaseConnector):
             # Raw token or auth code
             save_tokens(self._credentials_path, {"token": code})
 
+    def _credentials_hash(self) -> str:
+        tokens = load_tokens(self._credentials_path) or {}
+        if not tokens.get("client_id") or not tokens.get("refresh_token"):
+            raise PolicyDenied("Contacts account requires approved OAuth credentials")
+        bound = json.dumps(
+            [tokens["client_id"], tokens["refresh_token"]], separators=(",", ":"),
+        )
+        return hashlib.sha256(bound.encode()).hexdigest()
+
+    def request_sync(self, manager: Any, registry: Any, start_sync: Any) -> str:
+        """Publish the exact account read only after its continuation exists."""
+        if getattr(self, "_oauth_network_policy", None) is None:
+            raise PolicyDenied("Protected Contacts sync has no network policy")
+        identity = self._credentials_hash()
+        action = "gcontacts_sync_manual"
+        arguments = {"connector": self.connector_id, "credentials_hash": identity}
+
+        def before_publish(approval):
+            def resume(user_id: str):
+                from openjarvis.core.types import ToolResult
+
+                grant = _ReadGrant(user_id, identity, approval.expires_at)
+                self._check_read_grant(grant)
+                manager.consume(approval.id, action, arguments)
+                status = start_sync(_ApprovedContactsSync(self, grant))
+                return ToolResult(
+                    tool_name=action, content="Contacts sync queued",
+                    success=status == "started",
+                )
+
+            registry.register_action(
+                approval.id, resume, expires_at=approval.expires_at,
+            )
+
+        return manager.request(
+            action, arguments, reason="Read Google Contacts once.",
+            target="https://people.googleapis.com/v1/people/me/connections",
+            before_publish=before_publish,
+        ).id
+
+    def _check_read_grant(self, grant: _ReadGrant) -> None:
+        policy = getattr(self, "_oauth_network_policy", None)
+        caps = getattr(self, "_oauth_capability_policy", None)
+        stop = getattr(self, "_oauth_emergency_stop", None)
+        if policy is None or caps is None or stop is None:
+            raise PolicyDenied("Protected Contacts sync is unavailable")
+        try:
+            stop.check()
+        except PolicyDenied:
+            policy.record_decision(
+                "gcontacts.read", "web:read", "denied", "emergency_stop",
+            )
+            raise
+        if grant.expires_at <= time.monotonic():
+            policy.record_decision(
+                "gcontacts.read", "web:read", "denied", "approval_expired",
+            )
+            raise PolicyDenied("Contacts read approval expired")
+        if grant.credentials_hash != self._credentials_hash():
+            policy.record_decision(
+                "gcontacts.read", "web:read", "denied", "account_changed",
+            )
+            raise PolicyDenied("Contacts account changed after approval")
+        if not caps.check(grant.user_id, "web:read", "people.googleapis.com"):
+            policy.record_decision(
+                "gcontacts.read", "web:read", "denied", "capability_denied",
+            )
+            raise PolicyDenied("Contacts web read capability is required")
+
     def sync(
         self,
         *,
@@ -238,6 +338,18 @@ class GContactsConnector(BaseConnector):
         cursor:
             ``nextPageToken`` from a previous sync to resume pagination.
         """
+        yield from self._sync_core(None, since=since, cursor=cursor)
+
+    def _sync_core(
+        self, grant: _ReadGrant | None, *, since: Optional[datetime] = None,
+        cursor: Optional[str] = None,
+    ) -> Iterator[Document]:
+        policy = getattr(self, "_oauth_network_policy", None)
+        if policy is not None and grant is None:
+            policy.record_decision(
+                "gcontacts.read", "web:read", "denied", "approval_required",
+            )
+            raise PolicyDenied("Contacts sync requires trusted desktop approval")
         tokens = load_tokens(self._credentials_path)
         if not tokens:
             return
@@ -247,9 +359,18 @@ class GContactsConnector(BaseConnector):
         page_token: Optional[str] = cursor
         synced = 0
 
+        def list_contacts(token, *, page_token=None):
+            if policy is None:
+                return _gcontacts_api_list(token, page_token=page_token)
+            self._check_read_grant(grant)
+            return _gcontacts_api_list(
+                token, page_token=page_token, network_policy=policy,
+            )
+
         while True:
             list_resp = call_with_refresh(
-                _gcontacts_api_list, self._credentials_path, page_token=page_token
+                list_contacts, self._credentials_path, page_token=page_token,
+                **oauth_refresh_options(self),
             )
             connections: List[Dict[str, Any]] = list_resp.get("connections", [])
 

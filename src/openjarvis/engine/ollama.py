@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -135,8 +137,40 @@ class OllamaEngine(AsyncHTTPEngineMixin, InferenceEngine):
         # httpx uses its default networking.
         self._async_transport: httpx.AsyncBaseTransport | None = None
         self._client = httpx.Client(base_url=self._host, timeout=timeout)
+        self._local_only_host: str | None = None
         # Last stream usage — captured from Ollama's final chunk
         self._last_stream_usage: Dict[str, int] = {}
+
+    def enable_local_only(self) -> None:
+        """Pin protected inference to a literal loopback address without proxies."""
+        parsed = urlsplit(self._host)
+        hostname = parsed.hostname or ""
+        try:
+            address = ipaddress.ip_address(
+                "127.0.0.1" if hostname.lower() == "localhost" else hostname
+            )
+            port = parsed.port if parsed.port is not None else 80
+        except ValueError as exc:
+            raise ValueError("Ollama requires a loopback HTTP endpoint") from exc
+        if (
+            parsed.scheme != "http" or not address.is_loopback
+            or "%" in hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.path not in {"", "/"} or parsed.query or parsed.fragment
+            or not 1 <= port <= 65535
+        ):
+            raise ValueError("Ollama requires a loopback HTTP endpoint")
+        host = f"[{address}]" if address.version == 6 else str(address)
+        canonical = f"http://{host}:{port}"
+        self._close_async_client()
+        self._client.close()
+        self._host = canonical
+        self._trust_env = False
+        self._client = httpx.Client(
+            base_url=canonical, timeout=self._timeout,
+            trust_env=False, follow_redirects=False,
+        )
+        self._local_only_host = canonical
 
     def generate(
         self,

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import threading
+import time
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Dict, Optional
+from urllib.parse import urlsplit
 
 from openjarvis.security.personal import PolicyDenied
 
@@ -141,6 +144,11 @@ def create_connectors_router(
     router = APIRouter(prefix="/v1/connectors", tags=["connectors"])
     rss_instance = None
     rss_scheduler = None
+    from openjarvis.security.oauth_refresh import OAuthRefreshLeases
+
+    refresh_leases = OAuthRefreshLeases()
+    if emergency_stop is not None:
+        emergency_stop.on_stop(refresh_leases.revoke_all)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -161,7 +169,16 @@ def create_connectors_router(
         if connector_id not in _instances:
             cls = ConnectorRegistry.get(connector_id)
             _instances[connector_id] = cls()
-        return _instances[connector_id]
+        instance = _instances[connector_id]
+        if connector_id in {
+            "gmail", "gdrive", "gcalendar", "gcontacts", "google_tasks",
+            "spotify", "strava",
+        } and network_policy is not None:
+            instance._oauth_network_policy = network_policy
+            instance._oauth_refresh_leases = refresh_leases
+            instance._oauth_capability_policy = capability_policy
+            instance._oauth_emergency_stop = emergency_stop
+        return instance
 
     def _connector_summary(connector_id: str, instance: Any) -> Dict[str, Any]:
         """Build the dict returned by GET /connectors."""
@@ -279,6 +296,18 @@ def create_connectors_router(
     # globally keeps connect/disconnect/manual-sync decisions atomic,
     # including ownership checks for sources shared by multiple connectors.
     _lifecycle_lock = threading.RLock()
+    _oauth_pending: Dict[str, tuple[str, str, float]] = {}
+
+    def _oauth_callback_url(request: Request, connector_id: str) -> str:
+        if network_policy is None:
+            base_url = str(request.base_url).rstrip("/")
+        else:
+            # Do not trust a browser-controlled Host header for the redirect URI.
+            port = request.scope.get("server", (None, None))[1]
+            if not isinstance(port, int) or not (1 <= port <= 65535):
+                raise HTTPException(503, "OAuth callback address is unavailable")
+            base_url = f"http://127.0.0.1:{port}"
+        return f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
 
     def _disconnect_pending(connector_id: str) -> bool:
         """Whether a prior disconnect is waiting for its worker to stop."""
@@ -391,7 +420,11 @@ def create_connectors_router(
                 with KnowledgeStore() as store:
                     with SyncEngine(
                         pipeline=IngestionPipeline(
-                            store=store, embedder=default_embedder()
+                            store=store, embedder=(
+                                default_embedder(network_policy=network_policy)
+                                if network_policy is not None
+                                else default_embedder()
+                            )
                         ),
                     ) as engine:
                         engine.sync(instance, cancel_event=cancel_event)
@@ -609,6 +642,23 @@ def create_connectors_router(
                 scheduled=config.get("scheduled") is True,
             )
 
+        # Spotify/Strava's legacy handle_callback exchanges codes directly.
+        # The protected OAuth callback has a state-bound approval continuation;
+        # never let a pasted code or token bypass that path.
+        if (
+            network_policy is not None
+            and connector_id in {"spotify", "strava"}
+            and (
+                (req.code and ":" not in req.code)
+                or (req.token and ":" not in req.token)
+            )
+        ):
+            network_policy.record_decision(
+                "connector.oauth.connect", "connector:oauth", "denied",
+                "trusted_callback_required",
+            )
+            raise HTTPException(403, "Use the approved OAuth start and callback flow")
+
         try:
             auth_type = getattr(instance, "auth_type", "unknown")
 
@@ -715,7 +765,13 @@ def create_connectors_router(
         # connection's progress is visible to GET /{id}/sync polling
         # immediately — the user shouldn't have to click "Sync Now".
         sync_status: Optional[str] = None
-        if instance.is_connected():
+        if instance.is_connected() and not (
+            connector_id in {
+                "google_tasks", "gdrive", "gcalendar", "gcontacts", "gmail",
+                "spotify", "strava",
+            }
+            and network_policy is not None
+        ):
             sync_status = _start_sync(connector_id, instance)
 
         return {
@@ -769,6 +825,11 @@ def create_connectors_router(
             instance.disconnect()
             if connector_id == "news_rss":
                 _stop_rss_scheduler()
+            from openjarvis.connectors.oauth import get_provider_for_connector
+
+            provider = get_provider_for_connector(connector_id)
+            if provider is not None:
+                refresh_leases.revoke(provider.name)
         except Exception as exc:
             raise HTTPException(status_code=500, detail=str(exc))
 
@@ -856,8 +917,7 @@ def create_connectors_router(
 
         client_id, _ = creds
         # Build callback URL pointing to our own server
-        base_url = str(request.base_url).rstrip("/")
-        callback_url = f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
+        callback_url = _oauth_callback_url(request, connector_id)
 
         params = {
             "client_id": client_id,
@@ -866,6 +926,15 @@ def create_connectors_router(
             "scope": " ".join(provider.scopes),
             **provider.extra_auth_params,
         }
+        if network_policy is not None:
+            state = secrets.token_urlsafe(32)
+            with _lifecycle_lock:
+                now = time.monotonic()
+                for key, (_, _, expires_at) in list(_oauth_pending.items()):
+                    if expires_at <= now:
+                        _oauth_pending.pop(key, None)
+                _oauth_pending[state] = (connector_id, callback_url, now + 300)
+            params["state"] = state
         auth_url = f"{provider.auth_endpoint}?{urlencode(params)}"
 
         from fastapi.responses import RedirectResponse
@@ -879,6 +948,7 @@ def create_connectors_router(
         request: Request,
         code: str = "",
         error: str = "",
+        state: str = "",
     ):
         """Handle OAuth callback from the provider."""
         from fastapi.responses import HTMLResponse
@@ -897,12 +967,14 @@ def create_connectors_router(
         _reject_pending_disconnect(connector_id)
 
         if error:
+            from html import escape
+
             _style = "font-family:system-ui;text-align:center;padding:60px"
             return HTMLResponse(
                 content=(
                     f"<html><body style='{_style}'>"
                     f"<h2 style='color:#ef4444'>Authorization Failed</h2>"
-                    f"<p>{error}</p>"
+                    f"<p>{escape(error)}</p>"
                     "<script>setTimeout(()=>window.close(),3000)</script>"
                     "</body></html>"
                 ),
@@ -911,6 +983,20 @@ def create_connectors_router(
 
         if not code:
             raise HTTPException(400, "Missing authorization code")
+
+        if network_policy is not None:
+            with _lifecycle_lock:
+                pending = _oauth_pending.pop(state, None) if state else None
+            if (
+                pending is None or pending[0] != connector_id
+                or pending[1] != _oauth_callback_url(request, connector_id)
+                or pending[2] <= time.monotonic()
+            ):
+                network_policy.record_decision(
+                    "oauth.exchange", "connector:oauth", "denied",
+                    "invalid_oauth_state",
+                )
+                raise HTTPException(403, "OAuth state is invalid or expired")
 
         provider = get_provider_for_connector(connector_id)
         if not provider:
@@ -921,8 +1007,88 @@ def create_connectors_router(
             raise HTTPException(400, "No client credentials configured")
 
         client_id, client_secret = creds
-        base_url = str(request.base_url).rstrip("/")
-        redirect_uri = f"{base_url}/v1/connectors/{connector_id}/oauth/callback"
+        redirect_uri = _oauth_callback_url(request, connector_id)
+
+        if network_policy is not None:
+            from fastapi.responses import HTMLResponse
+
+            from openjarvis.core.types import ToolResult
+
+            manager = getattr(request.app.state, "approval_manager", None)
+            registry = getattr(request.app.state, "approval_execution_registry", None)
+            sessions = getattr(request.app.state, "approval_ui_sessions", None)
+            if (
+                manager is None or registry is None or sessions is None
+                or capability_policy is None or emergency_stop is None
+            ):
+                raise HTTPException(503, "Trusted OAuth approval is unavailable")
+            host = urlsplit(provider.token_endpoint).hostname or ""
+            arguments = {
+                "connector": connector_id, "endpoint": provider.token_endpoint,
+                "redirect_uri": redirect_uri, "code": code,
+            }
+            action = "oauth_exchange"
+
+            def before_publish(approval):
+                def resume(user_id: str) -> ToolResult:
+                    try:
+                        emergency_stop.check()
+                    except PolicyDenied:
+                        network_policy.record_decision(
+                            "oauth.exchange", "connector:oauth", "denied",
+                            "emergency_stop",
+                        )
+                        raise
+                    if not capability_policy.check(
+                        user_id, "connector:oauth", host
+                    ):
+                        network_policy.record_decision(
+                            "oauth.exchange", "connector:oauth", "denied",
+                            "capability_denied",
+                        )
+                        raise PolicyDenied("OAuth connector capability is required")
+                    manager.consume(approval.id, action, arguments)
+                    tokens = _exchange_token(
+                        provider, code, client_id, client_secret, redirect_uri,
+                        network_policy=network_policy, allow_external=True,
+                    )
+                    access_token = require_access_token(tokens)
+                    payload = {
+                        "access_token": access_token,
+                        "refresh_token": tokens.get("refresh_token", ""),
+                        "token_type": tokens.get("token_type", "Bearer"),
+                        "expires_in": tokens.get("expires_in", 3600),
+                        "client_id": client_id,
+                        "client_secret": client_secret,
+                    }
+                    if provider.name == "google" and payload["refresh_token"]:
+                        refresh_leases.issue(
+                            "google", provider.token_endpoint, client_id,
+                            payload["refresh_token"], user_id,
+                        )
+                    for filename in provider.credential_files:
+                        save_tokens(str(_CONNECTORS_DIR / filename), payload)
+                    _instances.pop(connector_id, None)
+                    return ToolResult(
+                        tool_name=action, content="OAuth token exchange completed"
+                    )
+
+                registry.register_action(
+                    approval.id, resume, expires_at=approval.expires_at,
+                )
+
+            approval = manager.request(
+                action, arguments,
+                reason=f"Exchange authorization code for {provider.display_name}.",
+                target=f"https://{host}", before_publish=before_publish,
+            )
+            return HTMLResponse(
+                "<html><body><h2>Security approval required</h2>"
+                "<p>Open Security approvals in OpenJarvis Desktop. "
+                "The token exchange has not run.</p>"
+                f"<p>Approval ID: {approval.id}</p></body></html>",
+                status_code=202,
+            )
 
         try:
             tokens = _exchange_token(
@@ -967,6 +1133,79 @@ def create_connectors_router(
             )
         )
 
+    @router.post("/gcalendar/events/respond")
+    async def request_calendar_event_response(request: Request) -> Dict[str, Any]:
+        """Queue a server-bound event decision for trusted Desktop approval."""
+        if network_policy is None:
+            raise HTTPException(503, "Protected Calendar update is unavailable")
+        manager = getattr(request.app.state, "approval_manager", None)
+        registry = getattr(request.app.state, "approval_execution_registry", None)
+        sessions = getattr(request.app.state, "approval_ui_sessions", None)
+        if (
+            manager is None or registry is None or sessions is None
+            or capability_policy is None or emergency_stop is None
+        ):
+            raise HTTPException(503, "Trusted Calendar approval is unavailable")
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid Calendar event request") from exc
+        if not isinstance(payload, dict) or set(payload) - {
+            "decision", "calendar_id", "event_id",
+        }:
+            raise HTTPException(400, "Invalid Calendar event request")
+        connector = _get_or_create("gcalendar")
+        if not connector.is_connected():
+            raise HTTPException(400, "Calendar is not connected")
+        try:
+            approval_id = connector.request_event_response(
+                manager, registry, decision=payload.get("decision"),
+                calendar_id=payload.get("calendar_id", "primary"),
+                event_id=payload.get("event_id"),
+            )
+        except PolicyDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {
+            "connector_id": "gcalendar", "status": "pending_approval",
+            "approval_id": approval_id,
+        }
+
+    @router.post("/gmail/messages/action")
+    async def request_gmail_message_action(request: Request) -> Dict[str, Any]:
+        """Register one mailbox mutation for the trusted approval window."""
+        if network_policy is None:
+            raise HTTPException(503, "Protected Gmail update is unavailable")
+        manager = getattr(request.app.state, "approval_manager", None)
+        registry = getattr(request.app.state, "approval_execution_registry", None)
+        sessions = getattr(request.app.state, "approval_ui_sessions", None)
+        if (
+            manager is None or registry is None or sessions is None
+            or capability_policy is None or emergency_stop is None
+        ):
+            raise HTTPException(503, "Trusted Gmail approval is unavailable")
+        try:
+            payload = await request.json()
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid Gmail message request") from exc
+        if not isinstance(payload, dict) or set(payload) - {
+            "action", "message_id",
+        }:
+            raise HTTPException(400, "Invalid Gmail message request")
+        connector = _get_or_create("gmail")
+        if not connector.is_connected():
+            raise HTTPException(400, "Gmail is not connected")
+        try:
+            approval_id = connector.request_message_action(
+                manager, registry, action=payload.get("action"),
+                msg_id=payload.get("message_id"),
+            )
+        except PolicyDenied as exc:
+            raise HTTPException(403, str(exc)) from exc
+        return {
+            "connector_id": "gmail", "status": "pending_approval",
+            "approval_id": approval_id,
+        }
+
     @router.post("/{connector_id}/sync")
     @_serialized_sync
     def trigger_sync(connector_id: str, request: Request) -> Dict[str, Any]:
@@ -986,6 +1225,36 @@ def create_connectors_router(
             )
         if connector_id == "news_rss":
             return _request_rss(request, inst)
+        if (
+            connector_id in {
+                "google_tasks", "gdrive", "gcalendar", "gcontacts", "gmail",
+                "spotify", "strava",
+            }
+            and network_policy is not None
+        ):
+            manager = getattr(request.app.state, "approval_manager", None)
+            registry = getattr(request.app.state, "approval_execution_registry", None)
+            sessions = getattr(request.app.state, "approval_ui_sessions", None)
+            if (
+                manager is None or registry is None or sessions is None
+                or capability_policy is None or emergency_stop is None
+            ):
+                network_policy.record_decision(
+                    "connector.sync", "web:read", "denied",
+                    "approval_bridge_unavailable",
+                )
+                raise HTTPException(503, "Trusted connector approval is unavailable")
+            try:
+                approval_id = inst.request_sync(
+                    manager, registry,
+                    lambda approved: _start_sync(connector_id, approved),
+                )
+            except PolicyDenied as exc:
+                raise HTTPException(403, str(exc)) from exc
+            return {
+                "connector_id": connector_id, "status": "pending_approval",
+                "approval_id": approval_id,
+            }
         status = _start_sync(connector_id, inst)
         return {"connector_id": connector_id, "status": status}
 
