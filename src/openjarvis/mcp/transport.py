@@ -344,11 +344,11 @@ class StreamableHTTPTransport(MCPTransport):
                     headers=headers,
                 )
             response.raise_for_status()
-        except httpx.ConnectError as exc:
+        except httpx.ConnectError:
             raise RuntimeError(
                 f"Failed to connect to MCP server at {self._safe_url()}"
             ) from None
-        except httpx.TimeoutException as exc:
+        except httpx.TimeoutException:
             raise RuntimeError(
                 f"Timeout communicating with MCP server at {self._safe_url()}"
             ) from None
