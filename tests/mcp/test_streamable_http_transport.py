@@ -189,7 +189,9 @@ class TestStreamableHTTPTransport:
             transport.send(MCPRequest(method="initialize", id=1))
 
     @pytest.mark.parametrize("error_type", ["ConnectError", "TimeoutException"])
-    def test_connection_errors_redact_url_and_exception(self, _mock_httpx_client, error_type):
+    def test_connection_errors_redact_url_and_exception(
+        self, _mock_httpx_client, error_type
+    ):
         """Never expose URL credentials, query parameters, or exception text."""
         import httpx
 
