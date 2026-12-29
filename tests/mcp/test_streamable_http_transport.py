@@ -188,6 +188,27 @@ class TestStreamableHTTPTransport:
         with pytest.raises(RuntimeError, match="Timeout communicating"):
             transport.send(MCPRequest(method="initialize", id=1))
 
+    @pytest.mark.parametrize("error_type", ["ConnectError", "TimeoutException"])
+    def test_connection_errors_redact_url_and_exception(self, _mock_httpx_client, error_type):
+        """Never expose URL credentials, query parameters, or exception text."""
+        import httpx
+
+        from openjarvis.mcp.transport import StreamableHTTPTransport
+
+        _mock_httpx_client.post.side_effect = getattr(httpx, error_type)(
+            "private-token"
+        )
+        transport = StreamableHTTPTransport(
+            "http://user:password@localhost:9583/mcp?api_key=private-query"
+        )
+        with pytest.raises(RuntimeError) as caught:
+            transport.send(MCPRequest(method="initialize", id=1))
+
+        message = str(caught.value)
+        assert "http://localhost:9583" in message
+        for secret in ("user", "password", "private-token", "private-query"):
+            assert secret not in message
+
     def test_close(self, _mock_httpx_client):
         """close() should close the underlying httpx client."""
         from openjarvis.mcp.transport import StreamableHTTPTransport
