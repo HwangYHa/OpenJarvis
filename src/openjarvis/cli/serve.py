@@ -121,8 +121,13 @@ def _build_serve_tools(
                     ),
                     emergency_stop=getattr(security_context, "emergency_stop", None),
                 )
-            tools.append(tool_cls(**kwargs))
+            tool = tool_cls(**kwargs)
+            if name == "http_request" and security_context is not None:
+                tool._protected_runtime = True
+            tools.append(tool)
         elif isinstance(tool_cls, BaseTool):
+            if name == "http_request" and security_context is not None:
+                tool_cls._protected_runtime = True
             tools.append(tool_cls)
 
     _inject_serve_tool_deps(
