@@ -252,3 +252,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 회귀 수정: 별칭 WebSearch 테스트의 `pending` 누락은 fixture에 EmergencyStop이 없어서 발생했다. 기존 직접 검색 승인 테스트와 동일한 보안 기본 요소를 넣었다. Windows 대상 재검증 후 다음 경계로 이동한다.
 
 2026-12-30 확인: EmergencyStop을 포함한 별칭 검색 단일 테스트가 Windows에서 1건 통과. 같은 브랜치의 앱·검색 회귀 전체와 Ruff를 확인한 뒤 MCP 도구 실행 경계를 이어간다.
+
+2026-12-30 검증: 별칭 WebSearch 앱·검색 회귀 159건과 Ruff 통과, 작업 트리 깨끗함. 다음은 승인된 MCP 목록 조회가 `tools/call` 권한으로 재사용되지 않는지 호출 경계와 테스트를 확인한다.
