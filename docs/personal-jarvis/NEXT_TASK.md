@@ -1,6 +1,6 @@
 # 다음 작업: Phase 2.3.3 HTTP 경계 종료 조건
 
-최신 요약 (2026-12-29 KST): vLLM·LM Studio Local-Only 전송 경계의 Windows pytest 98건과 하위 테스트 10건, Ruff가 통과했다. 서버 동적 MCP HTTP 탐색의 앱 정책 주입·외부 기본 거부 패치를 Windows 대상 회귀로 검증한다. 이후 다른 로컬 호환 엔진과 남은 Connector·MCP·Hybrid 직접 HTTP를 조사한다. Phase 2.3.4 감사/Windows Job Object와 Phase 2.3.5 보안 최종 검증을 완료한 뒤 STEP 10을 종료한다. 다음은 Phase 3.1 Windows 화면 인식이다. 과거 작업 지시는 아래 날짜별 기록으로만 참고한다.
+최신 요약 (2026-12-30 KST): MCP 탐색 승인과 메타데이터 표시까지 구현·대상 검증했다. 직접 HTTP가 남은 Connector 8종은 보호 REST에서 기본 거부로 묶는 중이다. Phase 2.3.3 완료 전 CLI·예약 실행·기타 Connector/OAuth/SDK 호출의 우회 여부와 MCP 도구 실행의 독립 승인 계약을 확인한다. 이후 Phase 2.3.4 감사/Windows Job Object와 Phase 2.3.5 보안 최종 검증으로 넘어간다.
 
 2026-12-29 추가: 서버 동적 MCP 기본 거부의 Windows pytest 47건, Ruff와 `git diff --check`가 통과했다. 다음 변경은 정책 적용 MCP POST를 중앙 IP 고정 전송으로 교체한다. Windows 대상 회귀가 통과하면 URL·호스트·자격증명 해시·MCP 서버와 도구 범위를 바인딩한 Trusted Desktop 승인 재개 계약을 설계한다. 그 전에는 외부 MCP를 활성화하지 않는다.
 
