@@ -22,7 +22,12 @@ def _list_sources(registry: object) -> None:
     table.add_column("Status", style="green")
 
     for key, connector_cls in items:
-        # Try to instantiate with no args to check status (best-effort)
+        auth_type = getattr(connector_cls, "auth_type", "unknown")
+        if auth_type != "filesystem":
+            # Listing is read-only and has no trusted approval session. Some
+            # constructors/status methods may perform HTTP or load secrets.
+            table.add_row(key, str(auth_type), "Desktop approval required")
+            continue
         try:
             instance = connector_cls()
             connected = instance.is_connected()
@@ -73,7 +78,7 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
     # The CLI has no trusted Desktop session or per-destination approval.
     # Stop before constructing a connector, prompting for secrets, or opening
     # an OAuth browser/callback. The Desktop approval flow owns these actions.
-    if auth_type in {"oauth", "token"}:
+    if auth_type != "filesystem":
         console.print(
             "[red]External connector setup requires the Desktop approval flow.[/red]"
         )
