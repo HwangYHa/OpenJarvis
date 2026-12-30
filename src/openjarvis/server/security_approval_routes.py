@@ -296,11 +296,16 @@ async def request_mcp_tool_call(
                 if not capabilities.check(approver, "mcp:execute", resource):
                     raise PolicyDenied("MCP tool capability was revoked")
                 transport.permit_tool_call_once(tool_name, digest)
-                client.call_tool(tool_name, copied)
+                result = client.call_tool(tool_name, copied)
             finally:
                 client.close()
+            succeeded = isinstance(result, dict) and not result.get("isError", False)
             return ToolResult(
-                tool_name=action, content="MCP tool call completed", success=True,
+                tool_name=action,
+                content=(
+                    "MCP tool call completed" if succeeded else "MCP tool reported failure"
+                ),
+                success=succeeded,
             )
 
         registry.register_action(
