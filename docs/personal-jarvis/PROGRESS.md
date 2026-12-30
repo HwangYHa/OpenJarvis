@@ -506,3 +506,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - 8개 대상의 연결·동기화 403, 인스턴스 생성 0건, 감사 사유·비밀 비노출 회귀를 추가했다. Windows 대상 pytest·Ruff 미검증. 직접 CLI/스케줄러, 나머지 서비스 API와 SDK 내부 호출, MCP `tools/call`은 별도 조사·이관이 필요하며 Phase 완료로 판단하지 않는다.
 
 - 프런트엔드 빌드 때마다 추적 파일 `frontend/tsconfig.tsbuildinfo`가 변경되던 문제는 해당 생성 파일을 Git 추적에서 제거하고 `.gitignore`에 추가했다. 기존 로컬 수정은 pull 전에 이 파일만 복원해야 한다.
+
+- 후속 경로 확인: Connector REST의 예약 `SyncScheduler`는 현재 RSS만 `_start_rss_sync`에 등록한다. CLI `jarvis connect --sync`는 아직 미구현이지만 CLI OAuth 연결은 `run_connector_oauth`를 직접 호출하므로 중앙 승인·목적지 정책 경계가 없다. 보호된 REST 기본 거부만으로 직접 CLI·독립 Connector 호출까지 완료했다고 보지 않는다.
