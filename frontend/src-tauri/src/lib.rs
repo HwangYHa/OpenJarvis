@@ -4207,6 +4207,29 @@ async fn approval_mcp_servers(
 }
 
 #[tauri::command]
+async fn approval_mcp_tools(
+    server_name: String,
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    validate_mcp_server_name(&server_name)?;
+    #[cfg(target_os = "windows")]
+    return trusted_approval_request(
+        &window,
+        backend.inner(),
+        format!("/v1/security/approvals/mcp/{server_name}/tools"),
+        reqwest::Method::GET,
+        None,
+    )
+    .await;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (server_name, window, backend);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
 async fn approval_mcp_discover(
     server_name: String,
     window: tauri::WebviewWindow,
@@ -4495,6 +4518,7 @@ pub fn run() {
             approval_reconnect,
             approval_list,
             approval_mcp_servers,
+            approval_mcp_tools,
             approval_mcp_discover,
             approval_decide,
             approval_cancel,
