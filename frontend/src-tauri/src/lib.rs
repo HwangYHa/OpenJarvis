@@ -3781,10 +3781,7 @@ async fn trusted_approval_request(
     method: reqwest::Method,
     expected_session: Option<&str>,
 ) -> Result<serde_json::Value, String> {
-    trusted_approval_request_with_body(
-        window, backend, path, method, expected_session, None,
-    )
-    .await
+    trusted_approval_request_with_body(window, backend, path, method, expected_session, None).await
 }
 
 #[cfg(target_os = "windows")]
@@ -3822,10 +3819,7 @@ async fn trusted_approval_request_with_body(
     if let Some(body) = body {
         outgoing = outgoing.json(&body);
     }
-    let response = outgoing
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
+    let response = outgoing.send().await.map_err(|error| error.to_string())?;
     if response.status() == reqwest::StatusCode::FORBIDDEN {
         let body = response.json::<serde_json::Value>().await.ok();
         let code = match body
@@ -4289,8 +4283,9 @@ async fn approval_mcp_call(
     validate_mcp_server_name(&server_name)?;
     if tool_name.is_empty()
         || tool_name.len() > 128
-        || !tool_name.bytes().all(|byte| byte.is_ascii_alphanumeric()
-            || matches!(byte, b'_' | b'-' | b'.'))
+        || !tool_name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         || !arguments.is_object()
     {
         return Err("invalid MCP tool call".into());
