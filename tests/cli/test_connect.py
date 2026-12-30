@@ -113,7 +113,7 @@ def test_connect_disconnect() -> None:
 def test_connect_external_setup_requires_desktop_approval() -> None:
     """CLI cannot start OAuth or save a token without a trusted approval."""
     runner = CliRunner()
-    for auth_type in ("oauth", "token"):
+    for auth_type in ("oauth", "token", "api_key", "unknown"):
         mock_cls = mock.MagicMock()
         mock_cls.auth_type = auth_type
         with (
@@ -136,3 +136,19 @@ def test_connect_external_setup_requires_desktop_approval() -> None:
         mock_cls.assert_not_called()
         prompt.assert_not_called()
         oauth_flow.assert_not_called()
+
+
+def test_connect_list_does_not_construct_external_sources() -> None:
+    """Status listing must not invoke unapproved connector constructors."""
+    runner = CliRunner()
+    for auth_type in ("oauth", "token", "api_key", "unknown"):
+        connector_cls = mock.MagicMock()
+        connector_cls.auth_type = auth_type
+        with mock.patch(
+            "openjarvis.core.registry.ConnectorRegistry.items",
+            return_value=(("external", connector_cls),),
+        ):
+            result = runner.invoke(cli, ["connect", "--list"])
+        assert result.exit_code == 0
+        assert "Desktop approval required" in result.output
+        connector_cls.assert_not_called()
