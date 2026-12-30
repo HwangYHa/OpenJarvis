@@ -624,7 +624,7 @@ def test_factory_wires_web_search_hidden_behind_custom_spec() -> None:
     )
     assert web._network_policy is policy
     assert web._approval_registry is app.state.approval_execution_registry
-    with patch("openjarvis.tools.web_search.httpx.get") as outbound:
+    with patch.object(policy, "request") as outbound:
         pending = wrapped.execute(query="private query")
     assert pending.metadata["pending"] is True
     outbound.assert_not_called()
