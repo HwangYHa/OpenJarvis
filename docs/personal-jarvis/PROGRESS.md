@@ -504,3 +504,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - Desktop MCP 도구 메타데이터 표시의 Windows Vitest 9건, TypeScript/Vite 빌드, Rustfmt, Cargo 오프라인 검사 통과(사용자 실행 결과). 빌드가 추적된 `frontend/tsconfig.tsbuildinfo`를 수정했다. 운영 GUI 승인 클릭은 미검증이다.
 - 보호된 Connector REST에서 Hacker News, Weather, Dropbox, Notion, Slack, Granola, GitHub Notifications, Oura의 연결·수동 동기화·자동 동기화를 직접 HTTP 이관 전까지 요청 전에 차단한다. Connector 인스턴스와 동기화 스레드를 만들기 전에 고정 사유 `unmigrated_http_connector`만 구조화 감사한다. 정책 없는 임베디드 호출은 기존 계약을 유지한다.
 - 8개 대상의 연결·동기화 403, 인스턴스 생성 0건, 감사 사유·비밀 비노출 회귀를 추가했다. Windows 대상 pytest·Ruff 미검증. 직접 CLI/스케줄러, 나머지 서비스 API와 SDK 내부 호출, MCP `tools/call`은 별도 조사·이관이 필요하며 Phase 완료로 판단하지 않는다.
+
+- 프런트엔드 빌드 때마다 추적 파일 `frontend/tsconfig.tsbuildinfo`가 변경되던 문제는 해당 생성 파일을 Git 추적에서 제거하고 `.gitignore`에 추가했다. 기존 로컬 수정은 pull 전에 이 파일만 복원해야 한다.
