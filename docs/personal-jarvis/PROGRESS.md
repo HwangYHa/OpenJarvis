@@ -1,12 +1,12 @@
 # 진행표
 
-최신 요약: 2026-12-29 (KST). 아래의 오래된 날짜별 항목은 당시의 기록이며 현재 상태는 이 요약을 우선한다.
+최신 요약: 2026-12-30 (KST). 아래의 오래된 날짜별 항목은 당시의 기록이며 현재 상태는 이 요약을 우선한다.
 
 | 범위 | 확인된 상태 | 남은 완료 조건 |
 |---|---|---|
 | 환경·로컬 모델·Desktop | Ollama/모델/실제 Desktop 실행과 승인 후 `file_write` 성공 | 배포·복구·백업 및 전체 회귀 |
 | Phase 2.3.2 승인 | trusted session, Native Confirmation 및 GUI 파일 생성 검증 | 남은 모든 고위험 작업의 동일한 승인 경계 검증 |
-| Phase 2.3.3 HTTP 정책 | RSS, Google 일부, 보호된 Web Search·Hybrid, Ollama/vLLM/LM Studio 경계 대상 회귀 통과 | 기타 Connector/MCP/Hybrid 직접 HTTP 전수 연결 |
+| Phase 2.3.3 HTTP 정책 | RSS, Google 일부, 보호된 Web Search·Hybrid, Ollama/vLLM/LM Studio 경계 대상 회귀 통과 | MCP 도구 호출 승인, 기타 Connector 데이터 API·OAuth·SDK HTTP 전수 연결 또는 보호 런타임 기본 거부 |
 | Phase 2.3.4~2.3.5 | 미완료 | 감사/프로세스 격리 및 보안 최종 검증 |
 | 이후 화면 인식·PC 제어·기억·음성·모바일 | 미착수 또는 완료 근거 없음 | 각 기능 구현과 통합 E2E |
 
@@ -498,3 +498,9 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - MCP catalog Windows 회귀 16건·하위 테스트 2건, Ruff 통과 및 작업 트리 깨끗함(사용자 실행 결과).
 - 전용 승인 창의 Rust IPC에 MCP 도구 메타데이터 GET을 추가하고 서버 이름만 전달한다. 승인된 서버별 도구 이름과 필드 이름·타입·필수 여부를 표시하며, 조회는 창 전용 신뢰 세션을 사용한다. 승인 완료 후 다시 읽고 30초 간격으로 갱신하여 만료된 메타데이터를 화면에서 제거한다. 도구 실행 버튼·호출 인자 전송은 추가하지 않았다.
 - Windows Vitest·TypeScript/Vite 빌드·Rustfmt/Cargo 오프라인 검사 및 실제 GUI 표시 확인 대기 중이다.
+
+### Phase 2.3.3 미이관 Connector REST 기본 거부 (2026-12-30 KST)
+
+- Desktop MCP 도구 메타데이터 표시의 Windows Vitest 9건, TypeScript/Vite 빌드, Rustfmt, Cargo 오프라인 검사 통과(사용자 실행 결과). 빌드가 추적된 `frontend/tsconfig.tsbuildinfo`를 수정했다. 운영 GUI 승인 클릭은 미검증이다.
+- 보호된 Connector REST에서 Hacker News, Weather, Dropbox, Notion, Slack, Granola, GitHub Notifications, Oura의 연결·수동 동기화·자동 동기화를 직접 HTTP 이관 전까지 요청 전에 차단한다. Connector 인스턴스와 동기화 스레드를 만들기 전에 고정 사유 `unmigrated_http_connector`만 구조화 감사한다. 정책 없는 임베디드 호출은 기존 계약을 유지한다.
+- 8개 대상의 연결·동기화 403, 인스턴스 생성 0건, 감사 사유·비밀 비노출 회귀를 추가했다. Windows 대상 pytest·Ruff 미검증. 직접 CLI/스케줄러, 나머지 서비스 API와 SDK 내부 호출, MCP `tools/call`은 별도 조사·이관이 필요하며 Phase 완료로 판단하지 않는다.
