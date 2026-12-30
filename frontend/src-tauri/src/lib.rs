@@ -4173,6 +4173,60 @@ async fn approval_decide(
     }
 }
 
+fn validate_mcp_server_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("invalid MCP server name".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn approval_mcp_servers(
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    return trusted_approval_request(
+        &window,
+        backend.inner(),
+        "/v1/security/approvals/mcp/servers".into(),
+        reqwest::Method::GET,
+        None,
+    )
+    .await;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, backend);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
+async fn approval_mcp_discover(
+    server_name: String,
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    validate_mcp_server_name(&server_name)?;
+    #[cfg(target_os = "windows")]
+    return trusted_approval_request(
+        &window,
+        backend.inner(),
+        format!("/v1/security/approvals/mcp/{server_name}/discover"),
+        reqwest::Method::POST,
+        None,
+    )
+    .await;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (server_name, window, backend);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
 #[tauri::command]
 async fn approval_cancel(
     request_id: String,
@@ -4438,6 +4492,8 @@ pub fn run() {
             approval_session_status,
             approval_reconnect,
             approval_list,
+            approval_mcp_servers,
+            approval_mcp_discover,
             approval_decide,
             approval_cancel,
             run_jarvis_command,
