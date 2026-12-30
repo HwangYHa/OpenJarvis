@@ -508,3 +508,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - 프런트엔드 빌드 때마다 추적 파일 `frontend/tsconfig.tsbuildinfo`가 변경되던 문제는 해당 생성 파일을 Git 추적에서 제거하고 `.gitignore`에 추가했다. 기존 로컬 수정은 pull 전에 이 파일만 복원해야 한다.
 
 - 후속 경로 확인: Connector REST의 예약 `SyncScheduler`는 현재 RSS만 `_start_rss_sync`에 등록한다. CLI `jarvis connect --sync`는 아직 미구현이지만 CLI OAuth 연결은 `run_connector_oauth`를 직접 호출하므로 중앙 승인·목적지 정책 경계가 없다. 보호된 REST 기본 거부만으로 직접 CLI·독립 Connector 호출까지 완료했다고 보지 않는다.
+
+- Windows 재검증에서 미이관 Connector 기본 거부·OAuth 기존 회귀 27건과 하위 테스트 6건, Ruff가 통과했고 작업 트리는 깨끗하다(사용자 실행 결과). 기존 OAuth 테스트 픽스처가 최초 패키지 import 때 자동 등록된 Connector를 다시 등록하던 순서 의존성을 수정했다. Phase 2.3.3 완료 조건인 CLI/직접 호출 경계 및 MCP 도구별 승인 검증은 남아 있다.
