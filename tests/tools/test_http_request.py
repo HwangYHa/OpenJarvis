@@ -309,3 +309,23 @@ class TestHttpRequestTool:
 
 
 __all__ = ["TestHttpRequestTool"]
+
+
+def test_protected_http_request_denies_before_any_network_or_url_processing():
+    tool = HttpRequestTool()
+    tool._protected_runtime = True
+    with (
+        patch("openjarvis.tools.http_request.check_ssrf") as ssrf,
+        patch("openjarvis.tools.http_request.httpx.request") as outbound,
+        patch("openjarvis._rust_bridge.get_rust_module") as rust,
+    ):
+        result = tool.execute(
+            url="https://user:secret@example.test/private?token=secret",
+            headers={"Authorization": "Bearer secret"},
+        )
+    assert result.success is False
+    assert "Desktop" in result.content
+    assert "secret" not in result.content
+    ssrf.assert_not_called()
+    outbound.assert_not_called()
+    rust.assert_not_called()
