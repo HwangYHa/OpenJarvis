@@ -208,3 +208,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 추가: MCP 목록 조회 승인 Windows 회귀 32건과 하위 테스트 2건, Ruff 통과. Desktop 전용 목록 진입점의 서버 측 조회를 추가했다. Windows 대상 회귀가 통과하면 Rust approval 창 전용 IPC와 패널을 연결한다. 비밀과 승인 세션은 Rust에만 유지한다.
 
 2026-12-30 추가: 전용 Desktop 승인 창에 MCP 서버 목록과 명시적 탐색 승인 요청 버튼을 연결했다. Windows에서 최신 백엔드 목록 테스트, 프런트엔드 Vitest/빌드 및 Tauri Rustfmt/오프라인 검사·빌드를 검증한다. 그 뒤 서버의 실제 목록 조회 승인 클릭을 확인하고, 별도의 도구별 `tools/call` 권한·인자 바인딩 승인 계약을 구현한다. 외부 도구 실행은 아직 기본 거부다.
+
+2026-12-30 검증: MCP Desktop 진입점의 Windows Python 14건·하위 테스트 2건, Vitest 7건, 프런트엔드 빌드와 오프라인 Cargo 검사가 통과했다. Rustfmt 줄바꿈 수정 뒤 `cargo fmt --check`와 `git status --short`를 재확인한다. 이후 MCP 목록 조회 승인에 대한 실제 GUI 클릭은 별도 검증 항목이며, 도구별 호출 권한·인자 바인딩 승인 구현 전까지 `tools/call`을 열지 않는다.
