@@ -530,3 +530,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - 보호 앱의 범용 HTTP 도구 주입을 실행 도구의 표시 이름이 아닌 실제 인스턴스 기준으로 바꿨다. custom spec이 이름을 바꿔 `_SpecOverrideTool`로 감싸도 원본 `HttpRequestTool`을 기본 거부하며, 별칭 호출의 외부 요청 0건 회귀를 추가했다. Windows 대상 회귀·Ruff 검증 대기 중이다.
 
 - Windows 최신 커밋 `66175cad`에서 custom spec HTTP 래퍼 포함 대상 회귀 55건, Ruff 통과 및 작업 트리 깨끗함(사용자 실행 결과). 래퍼의 별칭 도구 호출은 원본 HTTP 구현을 보호하는 회귀로 확인했다.
+
+### Phase 2.3.3 미이관 Connector 상태 조회 기본 거부 (2026-12-30 KST)
+
+- 보호된 REST의 `GET /v1/connectors`가 미이관 HTTP Connector 8종을 상태 조회 중 생성하지 않고 정적 `connected=false`로 표시한다. 개별 `GET /v1/connectors/{id}`는 인스턴스·OAuth URL·도구 조회 전 403으로 거부한다. 정책 없는 임베디드 라우터 계약은 유지한다.
+- 8종의 목록·상세 조회 생성 0건 회귀를 추가했다. Windows 대상 pytest·Ruff는 확인 대기 중이다. 나머지 Connector 직접 호출과 MCP 도구 실행의 승인은 미완료다.
