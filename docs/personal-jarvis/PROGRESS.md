@@ -546,3 +546,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 보호 서버 앱 팩토리는 custom spec으로 이름이 바뀐 `WebSearchTool`도 원본 구현 기준으로 찾아 앱 소유 OutboundNetworkPolicy·capability·Emergency Stop·승인 관리자/재개 레지스트리를 주입한다. 검색 SDK로 바로 넘어가는 별칭 우회를 막고, 승인 대기 전 외부 HTTP 0건 회귀를 추가했다.
 - Windows 대상 회귀·Ruff는 확인 대기 중이다. 독립 임베디드 검색 계약은 유지하고 MCP 도구별 실행 승인은 별도 미완료다.
+
+- Windows 별칭 WebSearch 회귀 159건 중 158건 통과, 1건은 테스트 mock 경로가 실제 모듈에 없는 `web_search.httpx`여서 실행 전 설정 단계에서 실패했다(사용자 실행 결과). 앱 주입의 두 단언은 통과했다. mock을 앱 소유 `OutboundNetworkPolicy.request`로 교체했으며 Windows 재검증 대기 중이다. Ruff는 통과했다.
