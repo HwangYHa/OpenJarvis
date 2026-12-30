@@ -86,6 +86,13 @@ def hermetic_connectors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path
         oauth_mod, "_SHARED_GOOGLE_CREDENTIALS_PATH", str(conn_dir / "google.json")
     )
 
+    # Importing the package for the first time auto-registers its built-ins.
+    # Clear those entries before deliberately reloading the selected modules;
+    # otherwise this fixture depends on the order of earlier security tests.
+    import openjarvis.connectors  # noqa: F401
+
+    ConnectorRegistry.clear()
+
     # Force the connector modules to re-derive their default paths from the
     # patched DEFAULT_CONFIG_DIR now, before any request, and register them so
     # the router's lazy reload-on-empty-registry path is a no-op.
