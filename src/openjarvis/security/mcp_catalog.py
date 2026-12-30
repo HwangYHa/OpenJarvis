@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import threading
 import time
@@ -47,6 +49,34 @@ def _metadata(specs: Iterable[Any]) -> list[dict[str, Any]]:
             })
         tools.append({"name": name, "fields": fields})
     return tools
+
+
+def canonical_tool_call(
+    tool_name: str, arguments: dict[str, Any],
+) -> tuple[dict[str, Any], str]:
+    """Copy bounded JSON arguments and hash the exact tool invocation.
+
+    The returned copy is the only payload an approved continuation may send.
+    The digest can be shown in approval metadata without exposing the body.
+    """
+    if not isinstance(tool_name, str) or not _NAME.fullmatch(tool_name):
+        raise ValueError("Invalid MCP tool name")
+    if not isinstance(arguments, dict):
+        raise ValueError("MCP tool arguments must be an object")
+    try:
+        encoded = json.dumps(
+            {"name": tool_name, "arguments": arguments},
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError("MCP tool arguments must be finite JSON") from exc
+    if len(encoded) > 4096:
+        raise ValueError("MCP tool arguments exceed the size limit")
+    normalized = json.loads(encoded)
+    if any(not isinstance(key, str) for key in normalized["arguments"]):
+        raise ValueError("MCP argument names must be strings")
+    digest = hashlib.sha256(encoded).hexdigest()
+    return normalized["arguments"], digest
 
 
 class MCPDiscoveryCatalog:
