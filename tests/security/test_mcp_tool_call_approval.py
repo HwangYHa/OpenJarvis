@@ -57,6 +57,7 @@ def approved_app():
         client.return_value.list_tools.return_value = [
             SimpleNamespace(name="safe_tool", parameters={})
         ]
+        client.return_value.call_tool.return_value = {"content": [], "isError": False}
         yield TestClient(app), state, servers, client, transport
 
 
