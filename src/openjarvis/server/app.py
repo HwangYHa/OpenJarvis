@@ -549,23 +549,20 @@ def create_app(
     if network_policy is not None and agent_executor is not None:
         agent_executor._network_policy = network_policy
         from openjarvis.tools.http_request import HttpRequestTool
+        from openjarvis.tools.web_search import WebSearchTool
 
         for candidate in getattr(agent_executor, "_tools", {}).values():
-            # Custom tool specs can advertise another name while delegating to
-            # the same HTTP implementation. Mark that underlying instance.
-            http_tool = getattr(candidate, "_wrapped", candidate)
-            if isinstance(http_tool, HttpRequestTool):
-                http_tool._protected_runtime = True
-        web_tool = getattr(agent_executor, "_tools", {}).get("web_search")
-        if web_tool is not None:
-            from openjarvis.tools.web_search import WebSearchTool
-
-            if isinstance(web_tool, WebSearchTool):
-                web_tool._network_policy = network_policy
-                web_tool._capability_policy = capability_policy
-                web_tool._emergency_stop = emergency_stop
-                web_tool._approval_manager = app.state.approval_manager
-                web_tool._approval_registry = app.state.approval_execution_registry
+            # Custom specs can rename a tool while delegating to its original
+            # implementation. Apply both security boundaries to that instance.
+            tool = getattr(candidate, "_wrapped", candidate)
+            if isinstance(tool, HttpRequestTool):
+                tool._protected_runtime = True
+            if isinstance(tool, WebSearchTool):
+                tool._network_policy = network_policy
+                tool._capability_policy = capability_policy
+                tool._emergency_stop = emergency_stop
+                tool._approval_manager = app.state.approval_manager
+                tool._approval_registry = app.state.approval_execution_registry
     app.include_router(create_connectors_router(
         network_policy=network_policy,
         capability_policy=capability_policy,
