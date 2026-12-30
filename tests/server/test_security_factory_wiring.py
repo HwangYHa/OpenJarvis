@@ -566,3 +566,32 @@ def test_factory_denies_generic_http_tool_before_network() -> None:
         result = http_tool.execute(url="https://example.test/private")
     assert result.success is False
     outbound.assert_not_called()
+
+
+def test_factory_denies_http_hidden_behind_custom_tool_spec() -> None:
+    from unittest.mock import patch
+
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.agents.tool_resolver import _SpecOverrideTool
+    from openjarvis.tools.http_request import HttpRequestTool
+
+    http_tool = HttpRequestTool()
+    wrapped = _SpecOverrideTool(
+        http_tool,
+        {"type": "function", "function": {
+            "name": "custom_fetch", "description": "Fetch",
+            "parameters": {"type": "object", "properties": {}},
+        }},
+    )
+    agent = OrchestratorAgent(MagicMock(), "model", tools=[wrapped])
+    create_app(
+        MagicMock(), "model", agent=agent, config=_runtime_config(),
+        security_context=SecurityContext(
+            engine=MagicMock(), network_policy=object(),
+        ),
+    )
+    assert http_tool._protected_runtime is True
+    with patch("openjarvis.tools.http_request.httpx.request") as outbound:
+        result = wrapped.execute(url="https://example.test/private")
+    assert result.success is False
+    outbound.assert_not_called()
