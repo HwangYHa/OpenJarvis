@@ -61,14 +61,15 @@ def _configured_mcp_server(name: str) -> tuple[dict[str, Any], str, str]:
         raise PolicyDenied("Configured MCP server is unavailable") from exc
 
 
+def _mcp_tool_allowed(cfg: dict[str, Any], name: str) -> bool:
+    include = cfg.get("include_tools") or []
+    exclude = cfg.get("exclude_tools") or []
+    return (not include or name in include) and name not in exclude
+
+
 def _mcp_visible_specs(cfg: dict[str, Any], specs: Any) -> list[Any]:
     """Apply configured MCP allow/deny names before publishing or calling."""
-    include = set(cfg.get("include_tools") or [])
-    exclude = set(cfg.get("exclude_tools") or [])
-    return [
-        spec for spec in specs
-        if (not include or spec.name in include) and spec.name not in exclude
-    ]
+    return [spec for spec in specs if _mcp_tool_allowed(cfg, spec.name)]
 
 
 @router.get("/mcp/servers")
@@ -246,6 +247,7 @@ async def request_mcp_tool_call(
             not capabilities.check(user_id, "mcp:connect", host)
             or not capabilities.check(user_id, "mcp:execute", resource)
             or reviewed is None
+            or not _mcp_tool_allowed(cfg, tool_name)
         ):
             raise PolicyDenied("MCP tool call is not authorized")
     except PolicyDenied as exc:
