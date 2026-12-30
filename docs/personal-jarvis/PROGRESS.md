@@ -458,3 +458,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 동적 MCP 정책 누락 기본 거부의 Windows 회귀 50건과 Ruff 통과, 작업 트리 정리 및 `feat/personal-jarvis` 동기화 확인.
 - MCP 전송 연결·시간 초과 오류에서 URL 사용자 정보·쿼리와 원본 예외 문구가 응답 메시지에 포함되지 않도록 수정하고, 두 오류 유형을 회귀 테스트에 추가했다. Windows 대상 테스트·Ruff는 아직 확인 전이다. 외부 MCP 승인 재개 및 개별 도구 호출 권한은 계속 기본 거부 상태에서 설계한다.
+
+### Phase 2.3.3 외부 MCP 목록 조회와 도구 실행 분리 (2026-12-30 KST)
+
+- 정책이 주입된 MCP 전송에서 `allow_external=True`인 연결은 `initialize`, `notifications/initialized`, `tools/list`만 전송할 수 있게 제한했다. `tools/call` 등 다른 메서드는 네트워크 요청 전 차단하고 `mcp:execute`의 구조화된 차단 사유만 감사 기록에 남긴다.
+- 외부 MCP는 서버 동적 탐색에서 여전히 `allow_external=False`로 기본 거부한다. 목록 조회 승인 재개와 인자에 묶인 도구별 승인·실행은 아직 연결되지 않았다. Windows 대상 회귀와 Ruff 확인 대기 중이다.
