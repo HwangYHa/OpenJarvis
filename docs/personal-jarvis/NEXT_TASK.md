@@ -244,3 +244,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 구현: 보호 REST의 남은 해제·OAuth 시작/콜백·동기화 상태 경로에서 미이관 HTTP Connector 8종을 기본 거부한다. Windows에서 `tests/security/test_unmigrated_connector_guard.py`, `tests/security/test_oauth_connector_legacy_guard.py`, `tests/connectors/test_connectors_router_oauth.py`를 검증한다. 다른 Connector·검색 SDK·MCP 호출 승인 경계는 이어서 조사한다.
 
 2026-12-30 검증: 미이관 Connector 전체 REST 경로 pytest 43건·하위 테스트 6건 및 Ruff 통과. 다음은 검색 SDK의 보호 실행 경로를 확인한다.
+
+2026-12-30 구현: custom spec으로 별칭을 붙인 WebSearchTool의 보호 서버 승인 경계를 원본 구현에 주입하도록 수정했다. Windows에서 `tests/server/test_security_factory_wiring.py`와 `tests/security/test_web_search_approval.py`, `tests/tools/test_web_search.py` 및 Ruff를 검증한다. 이후 나머지 Connector/SDK 직접 호출 경계와 MCP 도구 실행 계약을 계속 점검한다.
