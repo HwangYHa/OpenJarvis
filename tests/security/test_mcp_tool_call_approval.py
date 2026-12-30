@@ -167,6 +167,26 @@ def test_removed_live_tool_never_calls(approved_app):
     client.return_value.close.assert_called_once()
 
 
+
+def test_capability_revoked_during_live_listing_blocks_call(approved_app):
+    http, state, _, client, transport = approved_app
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+
+    def revoke_after_listing():
+        state.capability_policy.check.return_value = False
+        return [SimpleNamespace(name="safe_tool", parameters={})]
+
+    client.return_value.list_tools.side_effect = revoke_after_listing
+    result = http.post(
+        f"/v1/security/approvals/{pending.json()['approval_id']}/approve",
+        headers=HEADERS,
+    )
+    assert result.status_code == 409
+    transport.return_value.permit_tool_call_once.assert_not_called()
+    client.return_value.call_tool.assert_not_called()
+    client.return_value.close.assert_called_once()
+
+
 def test_mcp_tool_error_does_not_leak_result(approved_app):
     http, _, _, client, _ = approved_app
     client.return_value.call_tool.return_value = {
