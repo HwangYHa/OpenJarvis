@@ -8,6 +8,7 @@ import {
   listMcpDiscoveryServers,
   listApprovedMcpTools,
   requestMcpDiscovery,
+  requestMcpToolCall,
   type McpDiscoveryServer,
   type McpApprovedTool,
   reconnectSecureApprovals,
@@ -25,6 +26,7 @@ export function SecureApprovalPanel() {
   const [mcpServers, setMcpServers] = useState<McpDiscoveryServer[]>([]);
   const [mcpTools, setMcpTools] = useState<Record<string, McpApprovedTool[]>>({});
   const [mcpError, setMcpError] = useState('');
+  const [mcpArguments, setMcpArguments] = useState<Record<string, string>>({});
   const [listError, setListError] = useState('');
   const [sessionIssue, setSessionIssue] = useState<ApprovalSessionIssue | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
@@ -110,6 +112,26 @@ export function SecureApprovalPanel() {
     try {
       await requestMcpDiscovery(serverName);
       setStatus(`Discovery approval requested for ${serverName}. Review the pending action below.`);
+      await refresh(true);
+    } catch (reason) {
+      if (approvalSessionIssue(reason)) await refresh(true);
+      else setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const requestCall = async (serverName: string, toolName: string) => {
+    const key = `${serverName}/${toolName}`;
+    setError('');
+    setBusy(key);
+    try {
+      const parsed: unknown = JSON.parse(mcpArguments[key] ?? '{}');
+      if (parsed === null || Array.isArray(parsed) || typeof parsed !== 'object') {
+        throw new Error('MCP arguments must be a JSON object');
+      }
+      await requestMcpToolCall(serverName, toolName, parsed as Record<string, unknown>);
+      setStatus(`Call approval requested for ${key}. Review the exact arguments below.`);
       await refresh(true);
     } catch (reason) {
       if (approvalSessionIssue(reason)) await refresh(true);
@@ -227,6 +249,20 @@ export function SecureApprovalPanel() {
                   <span className="ml-2 opacity-70">Inputs: {tool.fields.length
                     ? tool.fields.map(field => `${field.name} (${field.type}${field.required ? ', required' : ''})`).join(', ')
                     : 'none listed'}</span>
+                  <label className="mt-2 block" htmlFor={`mcp-args-${server.name}-${tool.name}`}>JSON arguments for review</label>
+                  <textarea
+                    id={`mcp-args-${server.name}-${tool.name}`}
+                    className="mt-1 w-full rounded border p-2 font-mono text-xs"
+                    style={{ background: 'var(--color-bg-primary)', color: 'var(--color-text)' }}
+                    rows={3}
+                    value={mcpArguments[`${server.name}/${tool.name}`] ?? '{}'}
+                    onChange={event => setMcpArguments(previous => ({
+                      ...previous, [`${server.name}/${tool.name}`]: event.target.value,
+                    }))}
+                  />
+                  <button type="button" disabled={busy !== null}
+                    onClick={() => void requestCall(server.name, tool.name)}
+                    className="mt-2 rounded border px-3 py-2">Review and request one-time call</button>
                 </div>
               ))}
             </div>
