@@ -359,8 +359,10 @@ class StreamableHTTPTransport(MCPTransport):
                 with self._grant_lock:
                     grant = self._tool_call_grant
                     self._tool_call_grant = None
-                if grant is None or grant[0] != params["name"] or not hmac.compare_digest(
-                    grant[1], digest
+                if (
+                    grant is None
+                    or grant[0] != params["name"]
+                    or not hmac.compare_digest(grant[1], digest)
                 ):
                     self._network_policy.record_decision(
                         "mcp.transport", "mcp:execute", "denied",
