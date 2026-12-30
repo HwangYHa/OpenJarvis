@@ -487,3 +487,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - Windows 최신 브랜치에서 MCP 승인·동적 정책 Python 14건과 하위 테스트 2건, 프런트엔드 브리지 Vitest 7건, TypeScript·Vite 프로덕션 빌드 및 Cargo 오프라인 검사가 통과했다(사용자 실행 결과). Rustfmt 한 줄 차이는 후속 커밋 `ff2cc29d`에서 수정했으며 재검사 대기 중이다. 실제 GUI 승인 클릭·Tauri 프로덕션 빌드는 미검증이다.
 
 - Rustfmt 수정의 Windows 재검사가 통과했고 `git status --short`가 비어 있다(사용자 실행 결과). 다음 도구 호출 승인 설계 점검에서, 현재 승인된 탐색은 도구 개수만 반환하며 클라이언트를 닫는다는 선행 조건을 확인했다. 검토 가능한 도구 목록·인자 표시와 일회성 호출 경계는 아직 미구현이다.
+
+### Phase 2.3.3 승인된 MCP 도구 메타데이터 (2026-12-30 KST)
+
+- 앱 소유 메모리 catalog는 승인된 `tools/list` 성공 후 도구 이름과 최상위 입력 필드 이름·타입·필수 여부만 5분간 보관한다. 설명·기본값·토큰·요청 인자·응답 본문은 보관하지 않는다. 신뢰된 Desktop 세션의 `GET /v1/security/approvals/mcp/{server_name}/tools`만 읽고, 사용자·현재 서버 설정 지문·`mcp:connect`·Emergency Stop을 다시 확인한다.
+- 승인 전·다른 사용자·설정 토큰 변경·TTL 만료·거절 시 빈 목록, 원본 비밀 제거 및 `tools/call` 0건 회귀를 추가했다. 로컬에서 catalog Python 문법 검사와 단독 smoke 통과. Windows 전체 대상 pytest·Ruff 및 Desktop UI 표시는 확인 대기 중이다. 도구 실행은 계속 기본 거부다.
