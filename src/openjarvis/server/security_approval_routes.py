@@ -61,6 +61,44 @@ def _configured_mcp_server(name: str) -> tuple[dict[str, Any], str, str]:
         raise PolicyDenied("Configured MCP server is unavailable") from exc
 
 
+@router.get("/mcp/servers")
+def list_mcp_discovery_servers(request: Request) -> dict[str, Any]:
+    """Expose only eligible names and targets to the trusted approval UI."""
+    user_id = _require_trusted_ui(request)
+    capabilities = getattr(request.app.state, "capability_policy", None)
+    if capabilities is None:
+        raise HTTPException(503, "MCP connection capability is unavailable")
+    from openjarvis.core.config import load_config, resolve_mcp_servers
+
+    try:
+        config = load_config()
+        if not config.tools.mcp.enabled:
+            return {"servers": []}
+        configured = resolve_mcp_servers(
+            config.tools.mcp.servers, config._config_dir
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        raise HTTPException(503, "MCP server configuration is unavailable") from exc
+
+    candidates: list[dict[str, str]] = []
+    for item in configured:
+        name = item.get("name") if isinstance(item, dict) else None
+        if (
+            not isinstance(name, str) or not name
+            or len(name) > 64
+            or not all(ch.isascii() and (ch.isalnum() or ch in "_-")
+                       for ch in name)
+        ):
+            continue
+        try:
+            cfg, host, _ = _configured_mcp_server(name)
+        except PolicyDenied:
+            continue
+        if capabilities.check(user_id, "mcp:connect", host):
+            candidates.append({"name": name, "target": cfg["url"]})
+    return {"servers": candidates}
+
+
 @router.post("/mcp/{server_name}/discover", status_code=202)
 def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
     """Queue a one-shot, trusted Desktop approval for an MCP tools/list probe."""
