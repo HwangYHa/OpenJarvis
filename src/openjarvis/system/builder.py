@@ -268,20 +268,7 @@ class SystemBuilder:
                 logger.warning("Failed to initialize skills: %s", exc)
 
         if config.security.enabled:
-            from openjarvis.tools.http_request import HttpRequestTool
-            from openjarvis.tools.web_search import WebSearchTool
-
-            for candidate in tool_list:
-                tool = getattr(candidate, "_wrapped", candidate)
-                if isinstance(tool, HttpRequestTool):
-                    tool._protected_runtime = True
-                if isinstance(tool, WebSearchTool):
-                    tool._network_policy = sec.network_policy
-                    tool._capability_policy = sec.capability_policy
-                    tool._emergency_stop = sec.emergency_stop
-                    tool._approval_manager = sec.approvals
-                    # A headless builder has no trusted Desktop continuation.
-                    tool._approval_registry = None
+            tool_list = self._protect_tool_instances(tool_list, sec)
 
         container_runner = self._setup_sandbox(config)
         scheduler_store, task_scheduler = self._setup_scheduler(config, bus)
@@ -482,6 +469,29 @@ class SystemBuilder:
         except Exception as exc:
             logger.warning("Failed to resolve channel backend %r: %s", key, exc)
             return None
+
+    @staticmethod
+    def _protect_tool_instances(tools: list, security: Any) -> list:
+        """Headless CLI and scheduler cannot bypass the outbound tool boundary."""
+        from openjarvis.tools.http_request import HttpRequestTool
+        from openjarvis.tools.web_search import WebSearchTool
+
+        protected = []
+        for candidate in tools:
+            tool = getattr(candidate, "_wrapped", candidate)
+            if isinstance(tool, HttpRequestTool):
+                tool._protected_runtime = True
+            if isinstance(tool, WebSearchTool):
+                if security.network_policy is None:
+                    continue
+                tool._network_policy = security.network_policy
+                tool._capability_policy = security.capability_policy
+                tool._emergency_stop = security.emergency_stop
+                tool._approval_manager = security.approvals
+                # A headless builder has no trusted Desktop continuation.
+                tool._approval_registry = None
+            protected.append(candidate)
+        return protected
 
     def _resolve_tools(
         self,
