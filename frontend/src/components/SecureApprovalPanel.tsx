@@ -6,8 +6,10 @@ import {
   decideSecureApproval,
   listSecureApprovals,
   listMcpDiscoveryServers,
+  listApprovedMcpTools,
   requestMcpDiscovery,
   type McpDiscoveryServer,
+  type McpApprovedTool,
   reconnectSecureApprovals,
   type ApprovalSessionIssue,
   type SecureApproval,
@@ -21,6 +23,7 @@ function expiry(seconds: number) {
 export function SecureApprovalPanel() {
   const [items, setItems] = useState<SecureApproval[] | null>(null);
   const [mcpServers, setMcpServers] = useState<McpDiscoveryServer[]>([]);
+  const [mcpTools, setMcpTools] = useState<Record<string, McpApprovedTool[]>>({});
   const [mcpError, setMcpError] = useState('');
   const [listError, setListError] = useState('');
   const [sessionIssue, setSessionIssue] = useState<ApprovalSessionIssue | null>(null);
@@ -75,19 +78,31 @@ export function SecureApprovalPanel() {
     };
   }, [refresh]);
 
+  const reloadMcp = useCallback(async (active: () => boolean = () => true) => {
+    const servers = await listMcpDiscoveryServers();
+    const entries = await Promise.all(servers.map(async server =>
+      [server.name, await listApprovedMcpTools(server.name)] as const
+    ));
+    if (!active()) return;
+    setMcpServers(servers);
+    setMcpTools(Object.fromEntries(entries));
+    setMcpError('');
+  }, []);
+
   useEffect(() => {
     if (!connected) {
       setMcpServers([]);
+      setMcpTools({});
       return;
     }
     let active = true;
-    void listMcpDiscoveryServers().then(servers => {
-      if (active) { setMcpServers(servers); setMcpError(''); }
-    }).catch(reason => {
-      if (active) setMcpError(`Cannot list MCP servers: ${String(reason)}`);
+    const update = () => void reloadMcp(() => active).catch(reason => {
+      if (active) setMcpError(`Cannot load MCP tool metadata: ${String(reason)}`);
     });
-    return () => { active = false; };
-  }, [connected]);
+    update();
+    const timer = window.setInterval(update, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [connected, reloadMcp]);
 
   const discover = async (serverName: string) => {
     setError('');
@@ -133,6 +148,11 @@ export function SecureApprovalPanel() {
           : `Approval ${result.status}.`,
       );
       await refresh(true);
+      if (approved && result.status === 'completed' && result.tool === 'mcp_discover') {
+        await reloadMcp().catch(reason =>
+          setMcpError(`Cannot load MCP tool metadata: ${String(reason)}`)
+        );
+      }
     } catch (reason) {
       if (approvalSessionIssue(reason)) await refresh(true);
       else setError(String(reason));
@@ -193,11 +213,22 @@ export function SecureApprovalPanel() {
         <section aria-label="MCP discovery" className="mb-5 rounded-lg border p-4" style={{ borderColor: 'var(--color-border)' }}>
           <h2 className="font-semibold">MCP server discovery</h2>
           <p className="mt-1 text-xs opacity-70">Choose a configured server to request a one-time tools list. Review the target in the pending approval before confirming.</p>
+          <button type="button" onClick={() => void reloadMcp().catch(reason =>
+            setMcpError(`Cannot load MCP tool metadata: ${String(reason)}`)
+          )} className="mt-2 rounded border px-3 py-1 text-xs">Refresh tool list</button>
           {mcpError && <p role="alert" className="mt-2 text-sm">{mcpError}</p>}
           {mcpServers.map(server => (
             <div key={server.name} className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
               <div><strong>{server.name}</strong><p className="break-all text-xs opacity-70">{server.target}</p></div>
               <button type="button" disabled={busy !== null} onClick={() => void discover(server.name)} className="rounded border px-3 py-2">Request discovery approval</button>
+              {mcpTools[server.name]?.map(tool => (
+                <div key={tool.name} className="w-full rounded border p-2 text-xs" style={{ borderColor: 'var(--color-border)' }}>
+                  <strong>{tool.name}</strong>
+                  <span className="ml-2 opacity-70">Inputs: {tool.fields.length
+                    ? tool.fields.map(field => `${field.name} (${field.type}${field.required ? ', required' : ''})`).join(', ')
+                    : 'none listed'}</span>
+                </div>
+              ))}
             </div>
           ))}
         </section>
