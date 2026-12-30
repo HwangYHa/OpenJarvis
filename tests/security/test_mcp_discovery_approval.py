@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from openjarvis.security.mcp_catalog import MCPDiscoveryCatalog
 from openjarvis.security.personal import ApprovalExecutionRegistry, ApprovalManager
 from openjarvis.server.security_approval_routes import router
 
@@ -20,6 +21,7 @@ class MCPDiscoveryApprovalTests(unittest.TestCase):
         state = self.app.state
         state.approval_manager = ApprovalManager()
         state.approval_execution_registry = ApprovalExecutionRegistry()
+        state.mcp_discovery_catalog = MCPDiscoveryCatalog(ttl_seconds=300)
         state.outbound_network_policy = MagicMock()
         state.capability_policy = MagicMock()
         state.capability_policy.check.return_value = True
@@ -85,6 +87,49 @@ class MCPDiscoveryApprovalTests(unittest.TestCase):
             )
             self.assertEqual(repeated.status_code, 409)
             self.assertEqual(mcp_client.call_count, 1)
+
+    def test_approved_tools_metadata_is_private_and_expires_with_config(self):
+        config, servers, client, transport = self._patch_dependencies()
+        with config, servers, client as mcp_client, transport as mcp_transport:
+            path = "/v1/security/approvals/mcp/remote/tools"
+            self.assertEqual(self.client.get(path, headers=self.headers).json(),
+                             {"tools": []})
+            mcp_client.return_value.list_tools.return_value = [
+                SimpleNamespace(name="safe_tool", description="private text",
+                                parameters={"properties": {
+                                    "subject": {
+                                        "type": "string", "default": "secret-body",
+                                    },
+                                    "token": {"type": "object"},
+                                }, "required": ["subject"]}),
+            ]
+            pending = self.client.post(
+                "/v1/security/approvals/mcp/remote/discover",
+                headers=self.headers,
+            )
+            approval_id = pending.json()["approval_id"]
+            self.assertEqual(self.client.get(path, headers=self.headers).json(),
+                             {"tools": []})
+            approved = self.client.post(
+                f"/v1/security/approvals/{approval_id}/approve",
+                headers=self.headers,
+            )
+            self.assertEqual(approved.status_code, 200)
+            tools = self.client.get(path, headers=self.headers).json()["tools"]
+            self.assertEqual(tools, [{"name": "safe_tool", "fields": [
+                {"name": "subject", "type": "string", "required": True},
+                {"name": "token", "type": "object", "required": False},
+            ]}])
+            self.assertNotIn("secret", str(tools))
+            self.app.state.approval_ui_sessions.authorize.return_value = "other"
+            self.assertEqual(self.client.get(path, headers=self.headers).json(),
+                             {"tools": []})
+            self.app.state.approval_ui_sessions.authorize.return_value = "desktop"
+            self.servers[0]["token"] = "rotated-token"
+            self.assertEqual(self.client.get(path, headers=self.headers).json(),
+                             {"tools": []})
+            mcp_transport.assert_called_once()
+            mcp_client.return_value.call_tool.assert_not_called()
 
     def test_server_list_contains_no_credentials_and_requires_capability(self):
         config, servers, client, transport = self._patch_dependencies()
