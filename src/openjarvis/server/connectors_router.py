@@ -37,6 +37,12 @@ logger = logging.getLogger(__name__)
 _instances: Dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
 
+# Direct HTTP connectors without a trusted policy/approval transport.
+_UNMIGRATED_HTTP_CONNECTORS = frozenset({
+    "hackernews", "weather", "dropbox", "notion", "slack",
+    "granola", "github_notifications", "oura",
+})
+
 
 def _knowledge_sources(connector_id: str, connector: Any = None) -> tuple[str, ...]:
     """Return the KnowledgeStore source values owned by a connector."""
@@ -153,6 +159,18 @@ def create_connectors_router(
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _deny_unmigrated_http(connector_id: str) -> None:
+        if network_policy is None or connector_id not in _UNMIGRATED_HTTP_CONNECTORS:
+            return
+        network_policy.record_decision(
+            "connector.sync", "web:read", "denied",
+            "unmigrated_http_connector",
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Connector HTTP access requires a trusted approval path",
+        )
 
     def _get_or_create(connector_id: str) -> Any:
         """Return a cached connector instance, creating it if needed."""
@@ -380,6 +398,7 @@ def create_connectors_router(
         inline. Both POST /connect (auto-ingest) and POST /sync (manual)
         route through here so they share guard, state, and error handling.
         """
+        _deny_unmigrated_http(connector_id)
         with _sync_lock:
             existing = _sync_threads.get(connector_id)
             if existing and existing.is_alive():
@@ -630,6 +649,7 @@ def create_connectors_router(
                 detail=f"Connector '{connector_id}' not found",
             )
         _reject_pending_disconnect(connector_id)
+        _deny_unmigrated_http(connector_id)
         instance = _get_or_create(connector_id)
 
         if connector_id == "news_rss":
@@ -1216,6 +1236,7 @@ def create_connectors_router(
                 status_code=404,
                 detail=f"Connector '{connector_id}' not found",
             )
+        _deny_unmigrated_http(connector_id)
         inst = _get_or_create(connector_id)
         _reject_pending_disconnect(connector_id)
         if not inst.is_connected():
