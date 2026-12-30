@@ -232,3 +232,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 구현: 보호된 서버·serve에서 범용 `http_request` 도구의 직접 Rust/httpx 요청을 기본 거부하고 URL·비밀 비노출 단독·앱 회귀를 추가했다. Windows에서 `tests/tools/test_http_request.py`, `tests/server/test_security_factory_wiring.py`, `tests/cli/test_serve_tools.py`와 Ruff를 확인한다. 이후 custom spec 래퍼·독립 Connector 경로를 확인한다.
 
 2026-12-30 검증: 보호된 범용 HTTP 도구 Windows 회귀 54건과 Ruff 통과, 작업 트리 깨끗함. 다음은 custom spec 래퍼에서 앱 정책 주입이 원본 도구에 도달하는지 확인하고 우회 0건을 검증한다.
+
+2026-12-30 구현: custom tool spec으로 `http_request` 이름을 바꾼 래퍼에서도 원본 HTTP 도구를 보호하도록 앱 주입을 수정했다. Windows에서 `tests/server/test_security_factory_wiring.py`와 기존 HTTP/serve 회귀를 실행한다. 그 다음 독립 Connector 및 MCP 도구 호출 범위를 이어간다.
