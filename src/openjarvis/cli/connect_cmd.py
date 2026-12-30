@@ -70,6 +70,15 @@ def _connect_source(registry: object, source: str, path: str = "") -> None:
     connector_cls = registry.get(source)  # type: ignore[attr-defined]
     auth_type = getattr(connector_cls, "auth_type", "")
 
+    # The CLI has no trusted Desktop session or per-destination approval.
+    # Stop before constructing a connector, prompting for secrets, or opening
+    # an OAuth browser/callback. The Desktop approval flow owns these actions.
+    if auth_type in {"oauth", "token"}:
+        console.print(
+            "[red]External connector setup requires the Desktop approval flow.[/red]"
+        )
+        return
+
     if auth_type == "filesystem":
         # Filesystem connectors (e.g. Obsidian) need a path
         if not path:
