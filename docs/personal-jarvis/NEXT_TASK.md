@@ -224,3 +224,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 구현: CLI `jarvis connect`의 OAuth/토큰 설정을 승인 세션 없는 환경에서 기본 거부했다. Windows에서 `tests/cli/test_connect.py` 회귀와 Ruff를 검증한다. 이후 `--list` 상태 조회와 독립 Connector 호출의 네트워크 우회 여부를 조사한다. MCP 도구별 인자 바인딩 승인은 여전히 별도 완료 조건이다.
 
 2026-12-30 후속: CLI 외부 연결 초기 회귀 6건 통과. `--list`의 외부 생성자 호출과 `--disconnect`·알 수 없는 인증 유형의 CLI 생성 우회를 차단하는 확대 변경을 Windows에서 검증한다. 이후 보호 런타임의 독립 Connector 직접 호출과 검색 SDK 경계를 확인한다.
+
+2026-12-30 검증: 확대 CLI/REST 경계 pytest 16건, Ruff 통과 및 깨끗한 작업 트리. 다음은 독립 OAuth·Connector 호출자가 앱 소유 정책 없이 네트워크를 여는 경로를 찾아 보호 런타임에서 차단하고, 검색 SDK 및 MCP 호출 승인 경계를 점검한다.
