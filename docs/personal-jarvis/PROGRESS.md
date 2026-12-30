@@ -519,3 +519,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - CLI 외부 Connector 설정 Windows 회귀 6건과 Ruff 통과(사용자 실행 결과). 후속으로 `--list` 상태 조회가 외부 Connector 생성자를 실행하지 않도록 바꾸고, `--disconnect` 및 알 수 없는 인증 유형도 Desktop 승인 경로로 제한했다. 로컬 filesystem 인스턴스와 해제는 유지한다. 이 확대 변경의 Windows 회귀·Ruff는 아직 미검증이다.
 
 - Windows에서 CLI 목록·연결·해제 기본 거부 및 미이관 REST 회귀 16건, Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 직접 Connector 호출·검색 SDK·MCP `tools/call` 승인 경계와 확대 회귀는 아직 종료 조건이다.
+
+### Phase 2.3.3 범용 HTTP 도구 보호 기본 거부 (2026-12-30 KST)
+
+- `HttpRequestTool`의 기존 Rust/httpx 직접 전송에는 중앙 OutboundNetworkPolicy의 IP 고정·프록시 차단 및 Desktop 승인 재개가 없다. 보호된 서버 앱과 `jarvis serve`가 이 도구를 만들 때 보호 플래그를 부여하고, 실행 시작 전에 고정된 오류만 반환하도록 했다. URL·헤더·본문은 결과에 포함하지 않으며 네트워크/SSRF 전처리도 실행하지 않는다. 정책 없는 독립 임베디드 도구 호출은 기존 계약을 유지한다.
+- 도구 단독·앱 팩토리 회귀를 추가했다. Windows pytest·Ruff 및 전체 도구 구성 경로 확대 검증은 미실행이다. 승인 가능한 범용 HTTP 전송은 별도 승인·목적지 바인딩 구현 전까지 닫혀 있다.
