@@ -602,10 +602,15 @@ def test_factory_wires_web_search_hidden_behind_custom_spec() -> None:
 
     from openjarvis.agents.orchestrator import OrchestratorAgent
     from openjarvis.agents.tool_resolver import _SpecOverrideTool
-    from openjarvis.security.personal import ApprovalManager, OutboundNetworkPolicy
+    from openjarvis.security.personal import (
+        ApprovalManager,
+        EmergencyStop,
+        OutboundNetworkPolicy,
+    )
     from openjarvis.tools.web_search import WebSearchTool
 
     approvals = ApprovalManager()
+    stop = EmergencyStop()
     policy = OutboundNetworkPolicy(search_allowlist=["api.you.com"])
     web = WebSearchTool(engine="youcom")
     wrapped = _SpecOverrideTool(
@@ -619,7 +624,7 @@ def test_factory_wires_web_search_hidden_behind_custom_spec() -> None:
     app = create_app(
         MagicMock(), "model", agent=agent, config=_runtime_config(),
         security_context=SecurityContext(engine=MagicMock(), network_policy=policy),
-        approval_manager=approvals,
+        approval_manager=approvals, emergency_stop=stop,
         capability_policy=CapabilityPolicy(default_deny=True),
     )
     assert web._network_policy is policy
