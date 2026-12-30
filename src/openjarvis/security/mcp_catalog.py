@@ -63,6 +63,24 @@ def canonical_tool_call(
         raise ValueError("Invalid MCP tool name")
     if not isinstance(arguments, dict):
         raise ValueError("MCP tool arguments must be an object")
+
+    def check_json(value: Any, depth: int = 0) -> None:
+        if depth > 16:
+            raise ValueError("MCP tool arguments are too deeply nested")
+        if isinstance(value, dict):
+            if not all(isinstance(key, str) for key in value):
+                raise ValueError("MCP argument names must be strings")
+            for item in value.values():
+                check_json(item, depth + 1)
+        elif isinstance(value, list):
+            for item in value:
+                check_json(item, depth + 1)
+        elif value is not None and not isinstance(
+            value, (str, int, float, bool)
+        ):
+            raise ValueError("MCP tool arguments must be JSON values")
+
+    check_json(arguments)
     try:
         encoded = json.dumps(
             {"name": tool_name, "arguments": arguments},
@@ -73,8 +91,6 @@ def canonical_tool_call(
     if len(encoded) > 4096:
         raise ValueError("MCP tool arguments exceed the size limit")
     normalized = json.loads(encoded)
-    if any(not isinstance(key, str) for key in normalized["arguments"]):
-        raise ValueError("MCP argument names must be strings")
     digest = hashlib.sha256(encoded).hexdigest()
     return normalized["arguments"], digest
 
