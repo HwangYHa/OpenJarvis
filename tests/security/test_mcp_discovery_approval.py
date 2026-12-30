@@ -1,0 +1,141 @@
+"""Trusted MCP discovery approval is bound to a single configured server."""
+
+from __future__ import annotations
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from openjarvis.security.personal import ApprovalExecutionRegistry, ApprovalManager
+from openjarvis.server.security_approval_routes import router
+
+
+class MCPDiscoveryApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self.app = FastAPI()
+        self.app.include_router(router)
+        state = self.app.state
+        state.approval_manager = ApprovalManager()
+        state.approval_execution_registry = ApprovalExecutionRegistry()
+        state.outbound_network_policy = MagicMock()
+        state.capability_policy = MagicMock()
+        state.capability_policy.check.return_value = True
+        state.emergency_stop = MagicMock()
+        state.approval_ui_sessions = MagicMock()
+        state.approval_ui_sessions.authorize.return_value = "desktop"
+        self.client = TestClient(self.app)
+        self.headers = {
+            "x-approval-session": "test-session",
+            "x-approval-token": "test-token",
+            "x-approval-csrf": "test-csrf",
+        }
+        self.config = SimpleNamespace(
+            tools=SimpleNamespace(
+                mcp=SimpleNamespace(enabled=True, servers="configured")
+            ),
+            _config_dir=".",
+        )
+        self.servers = [{
+            "name": "remote", "url": "https://mcp.example/api/mcp",
+            "token": "secret-token",
+        }]
+
+    def _patch_dependencies(self):
+        return (
+            patch("openjarvis.core.config.load_config", return_value=self.config),
+            patch(
+                "openjarvis.core.config.resolve_mcp_servers",
+                side_effect=lambda *_: self.servers,
+            ),
+            patch("openjarvis.mcp.client.MCPClient"),
+            patch("openjarvis.mcp.transport.StreamableHTTPTransport"),
+        )
+
+    def test_trusted_approval_discovers_once_without_caching_client(self):
+        config, servers, client, transport = self._patch_dependencies()
+        with config, servers, client as mcp_client, transport as mcp_transport:
+            mcp_client.return_value.list_tools.return_value = []
+            pending = self.client.post(
+                "/v1/security/approvals/mcp/remote/discover",
+                headers=self.headers,
+            )
+            self.assertEqual(pending.status_code, 202)
+            mcp_client.assert_not_called()
+            approval_id = pending.json()["approval_id"]
+            listed = self.client.get("/v1/security/approvals", headers=self.headers)
+            self.assertEqual(listed.json()["actions"][0]["target"],
+                             "https://mcp.example/api/mcp")
+            self.assertNotIn("secret-token", str(listed.json()))
+            result = self.client.post(
+                f"/v1/security/approvals/{approval_id}/approve",
+                headers=self.headers,
+            )
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(result.json()["status"], "completed")
+            mcp_transport.assert_called_once()
+            mcp_client.return_value.initialize.assert_called_once()
+            mcp_client.return_value.list_tools.assert_called_once()
+            mcp_client.return_value.close.assert_called_once()
+            repeated = self.client.post(
+                f"/v1/security/approvals/{approval_id}/approve",
+                headers=self.headers,
+            )
+            self.assertEqual(repeated.status_code, 409)
+            self.assertEqual(mcp_client.call_count, 1)
+
+    def test_changed_config_or_revoked_capability_never_connects(self):
+        for changed in ("token", "capability"):
+            with self.subTest(changed=changed):
+                config, servers, client, transport = self._patch_dependencies()
+                with config, servers, client as mcp_client, transport as mcp_transport:
+                    pending = self.client.post(
+                        "/v1/security/approvals/mcp/remote/discover",
+                        headers=self.headers,
+                    )
+                    self.assertEqual(pending.status_code, 202)
+                    if changed == "token":
+                        self.servers = [{**self.servers[0], "token": "new-token"}]
+                    else:
+                        self.app.state.capability_policy.check.return_value = False
+                    result = self.client.post(
+                        "/v1/security/approvals/"
+                        f"{pending.json()['approval_id']}/approve",
+                        headers=self.headers,
+                    )
+                    self.assertEqual(result.status_code, 409)
+                    mcp_transport.assert_not_called()
+                    mcp_client.assert_not_called()
+                self.servers = [{
+                    "name": "remote", "url": "https://mcp.example/api/mcp",
+                    "token": "secret-token",
+                }]
+                self.app.state.capability_policy.check.return_value = True
+
+    def test_deny_and_unsafe_url_never_connect(self):
+        config, servers, client, transport = self._patch_dependencies()
+        with config, servers, client as mcp_client, transport as mcp_transport:
+            pending = self.client.post(
+                "/v1/security/approvals/mcp/remote/discover",
+                headers=self.headers,
+            )
+            approval_id = pending.json()["approval_id"]
+            result = self.client.post(
+                f"/v1/security/approvals/{approval_id}/deny",
+                headers=self.headers,
+            )
+            self.assertEqual(result.status_code, 200)
+            self.servers[0]["url"] = "https://user:pass@mcp.example/api/mcp"
+            invalid = self.client.post(
+                "/v1/security/approvals/mcp/remote/discover",
+                headers=self.headers,
+            )
+            self.assertEqual(invalid.status_code, 403)
+            mcp_transport.assert_not_called()
+            mcp_client.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
