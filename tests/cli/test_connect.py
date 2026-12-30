@@ -108,3 +108,31 @@ def test_connect_disconnect() -> None:
 
     assert result.exit_code == 0
     mock_instance.disconnect.assert_called_once()
+
+
+def test_connect_external_setup_requires_desktop_approval() -> None:
+    """CLI cannot start OAuth or save a token without a trusted approval."""
+    runner = CliRunner()
+    for auth_type in ("oauth", "token"):
+        mock_cls = mock.MagicMock()
+        mock_cls.auth_type = auth_type
+        with (
+            mock.patch(
+                "openjarvis.core.registry.ConnectorRegistry.contains",
+                return_value=True,
+            ),
+            mock.patch(
+                "openjarvis.core.registry.ConnectorRegistry.get",
+                return_value=mock_cls,
+            ),
+            mock.patch("click.prompt") as prompt,
+            mock.patch(
+                "openjarvis.connectors.oauth.run_connector_oauth"
+            ) as oauth_flow,
+        ):
+            result = runner.invoke(cli, ["connect", "gmail"])
+        assert result.exit_code == 0
+        assert "Desktop approval" in result.output
+        mock_cls.assert_not_called()
+        prompt.assert_not_called()
+        oauth_flow.assert_not_called()
