@@ -248,3 +248,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 구현: custom spec으로 별칭을 붙인 WebSearchTool의 보호 서버 승인 경계를 원본 구현에 주입하도록 수정했다. Windows에서 `tests/server/test_security_factory_wiring.py`와 `tests/security/test_web_search_approval.py`, `tests/tools/test_web_search.py` 및 Ruff를 검증한다. 이후 나머지 Connector/SDK 직접 호출 경계와 MCP 도구 실행 계약을 계속 점검한다.
 
 2026-12-30 회귀 수정: 별칭 검색 테스트가 존재하지 않는 `web_search.httpx`를 patch해 1건 실패했다. 실제 중앙 전송 경계인 `policy.request`를 감시하도록 수정했다. Windows에서 동일한 검색·앱 회귀와 Ruff를 재실행한다.
+
+2026-12-30 회귀 수정: 별칭 WebSearch 테스트의 `pending` 누락은 fixture에 EmergencyStop이 없어서 발생했다. 기존 직접 검색 승인 테스트와 동일한 보안 기본 요소를 넣었다. Windows 대상 재검증 후 다음 경계로 이동한다.
