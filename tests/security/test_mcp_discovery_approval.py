@@ -86,6 +86,25 @@ class MCPDiscoveryApprovalTests(unittest.TestCase):
             self.assertEqual(repeated.status_code, 409)
             self.assertEqual(mcp_client.call_count, 1)
 
+    def test_server_list_contains_no_credentials_and_requires_capability(self):
+        config, servers, client, transport = self._patch_dependencies()
+        with config, servers, client as mcp_client, transport as mcp_transport:
+            listed = self.client.get(
+                "/v1/security/approvals/mcp/servers", headers=self.headers
+            )
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(listed.json(), {"servers": [{
+                "name": "remote", "target": "https://mcp.example/api/mcp",
+            }]})
+            self.assertNotIn("secret-token", str(listed.json()))
+            self.app.state.capability_policy.check.return_value = False
+            denied = self.client.get(
+                "/v1/security/approvals/mcp/servers", headers=self.headers
+            )
+            self.assertEqual(denied.json(), {"servers": []})
+            mcp_transport.assert_not_called()
+            mcp_client.assert_not_called()
+
     def test_changed_config_or_revoked_capability_never_connects(self):
         for changed in ("token", "capability"):
             with self.subTest(changed=changed):
