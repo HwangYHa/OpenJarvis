@@ -541,3 +541,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - 보호 REST의 미이관 HTTP Connector 8종에 대해 해제, OAuth 시작·콜백, 동기화 상태 조회도 인스턴스 생성 전에 403으로 닫았다. 코드·토큰을 응답에 넣지 않는 회귀를 추가했다. Windows 대상 pytest·Ruff는 확인 대기 중이며 독립 호출과 다른 Connector 경계는 미완료다.
 
 - Windows 최신 브랜치에서 미이관 Connector 전체 REST 경로 대상 회귀 43건·하위 테스트 6건, Ruff 통과 및 작업 트리 깨끗함(사용자 실행 결과).
+
+### Phase 2.3.3 별칭 검색 도구의 승인 경계 (2026-12-30 KST)
+
+- 보호 서버 앱 팩토리는 custom spec으로 이름이 바뀐 `WebSearchTool`도 원본 구현 기준으로 찾아 앱 소유 OutboundNetworkPolicy·capability·Emergency Stop·승인 관리자/재개 레지스트리를 주입한다. 검색 SDK로 바로 넘어가는 별칭 우회를 막고, 승인 대기 전 외부 HTTP 0건 회귀를 추가했다.
+- Windows 대상 회귀·Ruff는 확인 대기 중이다. 독립 임베디드 검색 계약은 유지하고 MCP 도구별 실행 승인은 별도 미완료다.
