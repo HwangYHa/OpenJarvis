@@ -478,3 +478,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 신뢰된 Desktop 승인 세션에만 `GET /v1/security/approvals/mcp/servers`로 등록된 HTTPS MCP 서버의 이름·대상만 반환한다. 중복·잘못된 이름, URL 자격증명·쿼리, `mcp:connect` 권한 없는 대상은 표시하지 않는다. 목록 조회는 외부 HTTP 요청을 만들지 않는다.
 - 격리 unittest 4건 통과. Windows 대상 회귀·Ruff·UI 명령은 아직 검증 전이다.
+
+### Phase 2.3.3 Desktop MCP 목록 조회 요청 (2026-12-30 KST)
+
+- 전용 Security approvals 창에 권한이 있는 MCP 서버 이름·대상을 표시하고, 명시적 버튼 클릭으로 한 서버의 일회성 탐색 승인을 등록한다. React는 서버 이름만 Rust IPC에 전달한다. Rust는 승인 창 레이블과 신뢰 세션을 확인하고 이름 형식을 검사한 뒤 백엔드의 서버 목록 GET·탐색 POST를 호출한다. 기존 Native Confirmation과 승인 목록의 대상 검토를 재사용한다.
+- 브리지의 서버 이름 검증·IPC 인수 회귀를 추가했다. Windows TypeScript/Vitest, Tauri 빌드·Rustfmt, 최신 백엔드 목록 테스트와 실제 GUI 클릭은 아직 확인 전이다. 외부 MCP 도구 실행은 계속 차단한다.
