@@ -509,6 +509,15 @@ def create_connectors_router(
         _ensure_connectors_registered()
         results = []
         for key in sorted(ConnectorRegistry.keys()):
+            if network_policy is not None and key in _UNMIGRATED_HTTP_CONNECTORS:
+                results.append({
+                    "connector_id": key,
+                    "display_name": key,
+                    "auth_type": "unknown",
+                    "connected": False,
+                    "chunks": 0,
+                })
+                continue
             try:
                 instance = _get_or_create(key)
                 results.append(_connector_summary(key, instance))
@@ -532,6 +541,7 @@ def create_connectors_router(
                 status_code=404,
                 detail=f"Connector '{connector_id}' not found",
             )
+        _deny_unmigrated_http(connector_id)
         instance = _get_or_create(connector_id)
 
         # Try to get an OAuth URL if applicable; ignore errors for non-OAuth
