@@ -347,6 +347,16 @@ class StreamableHTTPTransport(MCPTransport):
                 from openjarvis.security.mcp_catalog import canonical_tool_call
                 from openjarvis.security.personal import PolicyDenied
 
+                with self._grant_lock:
+                    grant = self._tool_call_grant
+                    self._tool_call_grant = None
+                if grant is None:
+                    self._network_policy.record_decision(
+                        "mcp.transport", "mcp:execute", "denied",
+                        "method_requires_approval",
+                    )
+                    raise PolicyDenied("MCP method requires separate approval")
+
                 params = request.params
                 try:
                     if not isinstance(params, dict):
@@ -356,12 +366,8 @@ class StreamableHTTPTransport(MCPTransport):
                     )
                 except ValueError as exc:
                     raise PolicyDenied("Invalid MCP tool call") from exc
-                with self._grant_lock:
-                    grant = self._tool_call_grant
-                    self._tool_call_grant = None
                 if (
-                    grant is None
-                    or grant[0] != params["name"]
+                    grant[0] != params["name"]
                     or not hmac.compare_digest(grant[1], digest)
                 ):
                     self._network_policy.record_decision(
