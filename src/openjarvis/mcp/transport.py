@@ -324,6 +324,25 @@ class StreamableHTTPTransport(MCPTransport):
         """Post a request and return the raw httpx response."""
         import httpx
 
+        # A discovery grant must not become permission to run arbitrary MCP
+        # methods. Tool invocation needs a separate argument-bound approval.
+        if (
+            self._network_policy is not None
+            and self._allow_external
+            and request.method not in {
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+            }
+        ):
+            from openjarvis.security.personal import PolicyDenied
+
+            self._network_policy.record_decision(
+                "mcp.transport", "mcp:execute", "denied",
+                "method_requires_approval",
+            )
+            raise PolicyDenied("MCP method requires separate approval")
+
         headers = self._build_headers()
         try:
             if self._network_policy is None:
