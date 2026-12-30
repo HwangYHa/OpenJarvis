@@ -81,6 +81,14 @@ class HttpRequestTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
+        if getattr(self, "_protected_runtime", False):
+            # No approved, pinned transport is wired for arbitrary HTTP yet.
+            # Never pass the requested URL or headers to logs or results.
+            return ToolResult(
+                tool_name="http_request",
+                content="HTTP request requires an approved Desktop network flow.",
+                success=False,
+            )
         url = params.get("url", "")
         if not url:
             return ToolResult(
