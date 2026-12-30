@@ -3781,6 +3781,21 @@ async fn trusted_approval_request(
     method: reqwest::Method,
     expected_session: Option<&str>,
 ) -> Result<serde_json::Value, String> {
+    trusted_approval_request_with_body(
+        window, backend, path, method, expected_session, None,
+    )
+    .await
+}
+
+#[cfg(target_os = "windows")]
+async fn trusted_approval_request_with_body(
+    window: &tauri::WebviewWindow,
+    backend: &SharedBackend,
+    path: String,
+    method: reqwest::Method,
+    expected_session: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
     require_approval_window(window)?;
     let connection = desktop_approval_connection(backend).await?;
     let (session, url) = {
@@ -3799,11 +3814,15 @@ async fn trusted_approval_request(
         .timeout(Duration::from_secs(5))
         .build()
         .map_err(|error| error.to_string())?;
-    let response = client
+    let mut outgoing = client
         .request(method, url)
         .header("x-approval-session", &session.session_id)
         .header("x-approval-token", &session.token)
-        .header("x-approval-csrf", &session.csrf)
+        .header("x-approval-csrf", &session.csrf);
+    if let Some(body) = body {
+        outgoing = outgoing.json(&body);
+    }
+    let response = outgoing
         .send()
         .await
         .map_err(|error| error.to_string())?;
@@ -4253,6 +4272,40 @@ async fn approval_mcp_discover(
 }
 
 #[tauri::command]
+async fn approval_mcp_call(
+    server_name: String,
+    tool_name: String,
+    arguments: serde_json::Value,
+    window: tauri::WebviewWindow,
+    backend: tauri::State<'_, SharedBackend>,
+) -> Result<serde_json::Value, String> {
+    validate_mcp_server_name(&server_name)?;
+    if tool_name.is_empty()
+        || tool_name.len() > 128
+        || !tool_name.bytes().all(|byte| byte.is_ascii_alphanumeric()
+            || matches!(byte, b'_' | b'-' | b'.'))
+        || !arguments.is_object()
+    {
+        return Err("invalid MCP tool call".into());
+    }
+    #[cfg(target_os = "windows")]
+    return trusted_approval_request_with_body(
+        &window,
+        backend.inner(),
+        format!("/v1/security/approvals/mcp/{server_name}/tools/{tool_name}/call"),
+        reqwest::Method::POST,
+        None,
+        Some(serde_json::json!({ "arguments": arguments })),
+    )
+    .await;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (server_name, tool_name, arguments, window, backend);
+        Err("trusted desktop approval is only available on Windows".into())
+    }
+}
+
+#[tauri::command]
 async fn approval_cancel(
     request_id: String,
     window: tauri::WebviewWindow,
@@ -4520,6 +4573,7 @@ pub fn run() {
             approval_mcp_servers,
             approval_mcp_tools,
             approval_mcp_discover,
+            approval_mcp_call,
             approval_decide,
             approval_cancel,
             run_jarvis_command,
