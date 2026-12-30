@@ -463,3 +463,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 정책이 주입된 MCP 전송에서 `allow_external=True`인 연결은 `initialize`, `notifications/initialized`, `tools/list`만 전송할 수 있게 제한했다. `tools/call` 등 다른 메서드는 네트워크 요청 전 차단하고 `mcp:execute`의 구조화된 차단 사유만 감사 기록에 남긴다.
 - 외부 MCP는 서버 동적 탐색에서 여전히 `allow_external=False`로 기본 거부한다. 목록 조회 승인 재개와 인자에 묶인 도구별 승인·실행은 아직 연결되지 않았다. Windows 대상 회귀와 Ruff 확인 대기 중이다.
+
+- Windows 대상 MCP 메서드 경계와 전송 회귀 23건 및 Ruff 통과(사용자 실행 결과, 2026-12-30 KST).
