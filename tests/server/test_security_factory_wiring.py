@@ -546,3 +546,23 @@ def test_factory_rejects_invalid_enabled_policy_in_every_profile(tmp_path, profi
     config.security.capabilities.policy_path = str(path)
     with pytest.raises(RuntimeError, match="Capability policy initialization"):
         create_app(MagicMock(), "model", config=config)
+
+
+def test_factory_denies_generic_http_tool_before_network() -> None:
+    from unittest.mock import patch
+
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.tools.http_request import HttpRequestTool
+
+    policy = object()
+    http_tool = HttpRequestTool()
+    agent = OrchestratorAgent(MagicMock(), "model", tools=[http_tool])
+    create_app(
+        MagicMock(), "model", agent=agent, config=_runtime_config(),
+        security_context=SecurityContext(engine=MagicMock(), network_policy=policy),
+    )
+    assert http_tool._protected_runtime is True
+    with patch("openjarvis.tools.http_request.httpx.request") as outbound:
+        result = http_tool.execute(url="https://example.test/private")
+    assert result.success is False
+    outbound.assert_not_called()
