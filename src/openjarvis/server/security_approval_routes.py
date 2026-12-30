@@ -99,6 +99,26 @@ def list_mcp_discovery_servers(request: Request) -> dict[str, Any]:
     return {"servers": candidates}
 
 
+@router.get("/mcp/{server_name}/tools")
+def list_approved_mcp_tools(server_name: str, request: Request) -> dict[str, Any]:
+    """Return bounded metadata only for this trusted user and current config."""
+    user_id = _require_trusted_ui(request)
+    state = request.app.state
+    catalog = getattr(state, "mcp_discovery_catalog", None)
+    capabilities = getattr(state, "capability_policy", None)
+    stop = getattr(state, "emergency_stop", None)
+    if any(value is None for value in (catalog, capabilities, stop)):
+        raise HTTPException(503, "MCP discovery catalog is unavailable")
+    try:
+        _, host, fingerprint = _configured_mcp_server(server_name)
+        stop.check()
+        if not capabilities.check(user_id, "mcp:connect", host):
+            raise PolicyDenied("MCP connection capability is required")
+    except PolicyDenied as exc:
+        raise HTTPException(403, str(exc)) from exc
+    return {"tools": catalog.get(user_id, server_name, fingerprint)}
+
+
 @router.post("/mcp/{server_name}/discover", status_code=202)
 def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
     """Queue a one-shot, trusted Desktop approval for an MCP tools/list probe."""
@@ -109,7 +129,8 @@ def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
     policy = getattr(state, "outbound_network_policy", None)
     capabilities = getattr(state, "capability_policy", None)
     stop = getattr(state, "emergency_stop", None)
-    if any(value is None for value in (registry, policy, capabilities, stop)):
+    catalog = getattr(state, "mcp_discovery_catalog", None)
+    if any(value is None for value in (registry, policy, capabilities, stop, catalog)):
         raise HTTPException(503, "MCP discovery approval is unavailable")
     try:
         cfg, host, fingerprint = _configured_mcp_server(server_name)
@@ -153,9 +174,10 @@ def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
             ))
             try:
                 client.initialize()
-                count = len(client.list_tools())
+                specs = client.list_tools()
             finally:
                 client.close()
+            count = catalog.put(user_id, server_name, fingerprint, specs)
             return ToolResult(
                 tool_name=action,
                 content=f"MCP discovery completed: {count} tools",
