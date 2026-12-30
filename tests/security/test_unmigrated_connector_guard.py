@@ -43,3 +43,31 @@ def test_unmigrated_http_connector_blocks_connect_and_sync_before_instance(
             "connector.sync", "web:read", "denied",
             "unmigrated_http_connector",
         )
+
+
+@pytest.mark.parametrize("connector_id", _UNMIGRATED)
+def test_protected_status_reads_do_not_construct_unmigrated_connector(
+    connector_id: str,
+) -> None:
+    policy = MagicMock()
+    app = FastAPI()
+    app.include_router(create_connectors_router(network_policy=policy))
+    with (
+        patch("openjarvis.server.connectors_router._ensure_connectors_registered"),
+        patch(
+            "openjarvis.core.registry.ConnectorRegistry.keys",
+            return_value=(connector_id,),
+        ),
+        patch("openjarvis.core.registry.ConnectorRegistry.contains", return_value=True),
+        patch("openjarvis.core.registry.ConnectorRegistry.get") as get,
+    ):
+        client = TestClient(app)
+        listing = client.get("/v1/connectors")
+        detail = client.get(f"/v1/connectors/{connector_id}")
+    assert listing.status_code == 200
+    assert listing.json()["connectors"][0]["connected"] is False
+    assert detail.status_code == 403
+    get.assert_not_called()
+    policy.record_decision.assert_called_once_with(
+        "connector.sync", "web:read", "denied", "unmigrated_http_connector",
+    )
