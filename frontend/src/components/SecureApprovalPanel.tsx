@@ -5,6 +5,9 @@ import {
   cancelSecureApproval,
   decideSecureApproval,
   listSecureApprovals,
+  listMcpDiscoveryServers,
+  requestMcpDiscovery,
+  type McpDiscoveryServer,
   reconnectSecureApprovals,
   type ApprovalSessionIssue,
   type SecureApproval,
@@ -17,6 +20,8 @@ function expiry(seconds: number) {
 /** Rendered only in Tauri's `approval` window. */
 export function SecureApprovalPanel() {
   const [items, setItems] = useState<SecureApproval[] | null>(null);
+  const [mcpServers, setMcpServers] = useState<McpDiscoveryServer[]>([]);
+  const [mcpError, setMcpError] = useState('');
   const [listError, setListError] = useState('');
   const [sessionIssue, setSessionIssue] = useState<ApprovalSessionIssue | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
@@ -69,6 +74,35 @@ export function SecureApprovalPanel() {
       document.removeEventListener('visibilitychange', refreshOnVisibility);
     };
   }, [refresh]);
+
+  useEffect(() => {
+    if (!connected) {
+      setMcpServers([]);
+      return;
+    }
+    let active = true;
+    void listMcpDiscoveryServers().then(servers => {
+      if (active) { setMcpServers(servers); setMcpError(''); }
+    }).catch(reason => {
+      if (active) setMcpError(`Cannot list MCP servers: ${String(reason)}`);
+    });
+    return () => { active = false; };
+  }, [connected]);
+
+  const discover = async (serverName: string) => {
+    setError('');
+    setBusy(`mcp:${serverName}`);
+    try {
+      await requestMcpDiscovery(serverName);
+      setStatus(`Discovery approval requested for ${serverName}. Review the pending action below.`);
+      await refresh(true);
+    } catch (reason) {
+      if (approvalSessionIssue(reason)) await refresh(true);
+      else setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const reconnect = async () => {
     setReconnecting(true);
@@ -155,6 +189,19 @@ export function SecureApprovalPanel() {
       {listError && <p role="alert" className="mb-3 text-sm">{listError}</p>}
       {error && <p className="mb-3 rounded p-2 text-sm" style={{ background: 'color-mix(in srgb, var(--color-error) 15%, transparent)' }}>{error}</p>}
       {status && <p className="mb-3 rounded p-2 text-sm" style={{ background: 'color-mix(in srgb, var(--color-success) 15%, transparent)' }}>{status}</p>}
+      {connected && (
+        <section aria-label="MCP discovery" className="mb-5 rounded-lg border p-4" style={{ borderColor: 'var(--color-border)' }}>
+          <h2 className="font-semibold">MCP server discovery</h2>
+          <p className="mt-1 text-xs opacity-70">Choose a configured server to request a one-time tools list. Review the target in the pending approval before confirming.</p>
+          {mcpError && <p role="alert" className="mt-2 text-sm">{mcpError}</p>}
+          {mcpServers.map(server => (
+            <div key={server.name} className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
+              <div><strong>{server.name}</strong><p className="break-all text-xs opacity-70">{server.target}</p></div>
+              <button type="button" disabled={busy !== null} onClick={() => void discover(server.name)} className="rounded border px-3 py-2">Request discovery approval</button>
+            </div>
+          ))}
+        </section>
+      )}
       {items?.length === 0 && <p role="status" className="text-sm opacity-70">No pending security approvals.</p>}
       {items?.map(item => (
         <section key={item.id} aria-labelledby={'approval-action-' + item.id} className="mb-3 rounded-lg border p-4" style={{ borderColor: 'var(--color-border)' }}>
