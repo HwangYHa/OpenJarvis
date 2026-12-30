@@ -6,14 +6,134 @@ the server-side ToolExecutor boundary.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 
-from openjarvis.security.personal import TrustedUISessionDenied
+from openjarvis.security.personal import PolicyDenied, TrustedUISessionDenied
 
 router = APIRouter(prefix="/v1/security/approvals", tags=["security"])
+
+
+def _configured_mcp_server(name: str) -> tuple[dict[str, Any], str, str]:
+    """Resolve exactly one configured HTTPS server without making a request."""
+    from openjarvis.core.config import load_config, resolve_mcp_servers
+
+    try:
+        config = load_config()
+        if not config.tools.mcp.enabled:
+            raise ValueError("MCP is disabled")
+        servers = resolve_mcp_servers(config.tools.mcp.servers, config._config_dir)
+        matches = [
+            item for item in servers
+            if isinstance(item, dict) and item.get("name") == name
+        ]
+        if len(matches) != 1 or not matches[0].get("url"):
+            raise ValueError("MCP server must be unique and HTTP-based")
+        cfg = matches[0]
+        url = cfg["url"]
+        parsed = urlsplit(url)
+        if (
+            parsed.scheme != "https" or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or parsed.query or parsed.fragment
+            or any(char in url for char in "\r\n\t\\")
+        ):
+            raise ValueError("MCP discovery requires a clean HTTPS URL")
+        host = parsed.hostname.lower()
+        bound = {
+            "name": name,
+            "url": url,
+            "token": cfg.get("token"),
+            "include_tools": cfg.get("include_tools", []),
+            "exclude_tools": cfg.get("exclude_tools", []),
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(bound, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        return cfg, host, fingerprint
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise PolicyDenied("Configured MCP server is unavailable") from exc
+
+
+@router.post("/mcp/{server_name}/discover", status_code=202)
+def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
+    """Queue a one-shot, trusted Desktop approval for an MCP tools/list probe."""
+    user_id = _require_trusted_ui(request)
+    state = request.app.state
+    manager = _manager(request)
+    registry = getattr(state, "approval_execution_registry", None)
+    policy = getattr(state, "outbound_network_policy", None)
+    capabilities = getattr(state, "capability_policy", None)
+    stop = getattr(state, "emergency_stop", None)
+    if any(value is None for value in (registry, policy, capabilities, stop)):
+        raise HTTPException(503, "MCP discovery approval is unavailable")
+    try:
+        cfg, host, fingerprint = _configured_mcp_server(server_name)
+        stop.check()
+        if not capabilities.check(user_id, "mcp:connect", host):
+            raise PolicyDenied("MCP connection capability is required")
+    except PolicyDenied as exc:
+        policy.record_decision(
+            "mcp.discovery", "mcp:connect", "denied", "registration_denied"
+        )
+        raise HTTPException(403, str(exc)) from exc
+
+    arguments = {"server": server_name, "url": cfg["url"],
+                 "config_fingerprint": fingerprint, "user": user_id}
+    action = "mcp_discover"
+
+    def before_publish(approval: Any) -> None:
+        def resume(approver: str) -> Any:
+            from openjarvis.core.types import ToolResult
+            from openjarvis.mcp.client import MCPClient
+            from openjarvis.mcp.transport import StreamableHTTPTransport
+
+            stop.check()
+            _, current_host, current_fingerprint = _configured_mcp_server(
+                server_name
+            )
+            if (
+                approver != user_id or current_host != host
+                or not hmac.compare_digest(current_fingerprint, fingerprint)
+                or not capabilities.check(approver, "mcp:connect", host)
+            ):
+                policy.record_decision(
+                    "mcp.discovery", "mcp:connect", "denied",
+                    "scope_or_capability_changed",
+                )
+                raise PolicyDenied("MCP discovery approval scope changed")
+            manager.consume(approval.id, action, arguments)
+            client = MCPClient(StreamableHTTPTransport(
+                cfg["url"], token=cfg.get("token"), network_policy=policy,
+                allow_external=True, configured_host=host,
+            ))
+            try:
+                client.initialize()
+                count = len(client.list_tools())
+            finally:
+                client.close()
+            return ToolResult(
+                tool_name=action,
+                content=f"MCP discovery completed: {count} tools",
+                success=True,
+            )
+
+        registry.register_action(
+            approval.id, resume, expires_at=approval.expires_at
+        )
+
+    approval = manager.request(
+        action, arguments,
+        reason="Connect and list tools from the configured MCP server.",
+        target=cfg["url"], before_publish=before_publish,
+    )
+    return {"status": "pending_approval", "approval_id": approval.id}
 
 
 def _manager(request: Request) -> Any:
