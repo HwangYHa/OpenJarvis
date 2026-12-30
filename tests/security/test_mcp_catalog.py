@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from openjarvis.security.mcp_catalog import MCPDiscoveryCatalog
+from openjarvis.security.mcp_catalog import MCPDiscoveryCatalog, canonical_tool_call
 
 
 class MCPDiscoveryCatalogTests(unittest.TestCase):
@@ -45,6 +45,43 @@ class MCPDiscoveryCatalogTests(unittest.TestCase):
             catalog.put("desktop", "remote", "config-a", specs)
         with patch("openjarvis.security.mcp_catalog.time.monotonic", return_value=206):
             self.assertEqual(catalog.get("desktop", "remote", "config-a"), [])
+
+
+class MCPArgumentBindingTests(unittest.TestCase):
+    def test_canonical_digest_is_order_independent_and_copies_arguments(self):
+        original = {"b": [2, {"x": "secret"}], "a": True}
+        copy, digest = canonical_tool_call("read_notes", original)
+        self.assertEqual(
+            digest,
+            canonical_tool_call(
+                "read_notes", {"a": True, "b": [2, {"x": "secret"}]}
+            )[1],
+        )
+        self.assertNotEqual(
+            digest, canonical_tool_call("write_notes", original)[1]
+        )
+        self.assertNotIn("secret", digest)
+        original["b"][1]["x"] = "changed"
+        self.assertEqual(copy["b"][1]["x"], "secret")
+
+    def test_rejects_invalid_name_body_depth_and_size(self):
+        invalid = [
+            ("bad/name", {}),
+            ("read_notes", []),
+            ("read_notes", {"nested": {1: "value"}}),
+            ("read_notes", {"tuple": (1, 2)}),
+            ("read_notes", {"number": float("nan")}),
+            ("read_notes", {"body": "x" * 4096}),
+        ]
+        for name, arguments in invalid:
+            with self.subTest(name=name, arguments=type(arguments).__name__):
+                with self.assertRaises(ValueError):
+                    canonical_tool_call(name, arguments)
+        nested = {}
+        for _ in range(18):
+            nested = {"next": nested}
+        with self.assertRaises(ValueError):
+            canonical_tool_call("read_notes", nested)
 
 
 if __name__ == "__main__":
