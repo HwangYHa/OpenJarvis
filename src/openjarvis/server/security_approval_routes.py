@@ -61,6 +61,16 @@ def _configured_mcp_server(name: str) -> tuple[dict[str, Any], str, str]:
         raise PolicyDenied("Configured MCP server is unavailable") from exc
 
 
+def _mcp_visible_specs(cfg: dict[str, Any], specs: Any) -> list[Any]:
+    """Apply configured MCP allow/deny names before publishing or calling."""
+    include = set(cfg.get("include_tools") or [])
+    exclude = set(cfg.get("exclude_tools") or [])
+    return [
+        spec for spec in specs
+        if (not include or spec.name in include) and spec.name not in exclude
+    ]
+
+
 @router.get("/mcp/servers")
 def list_mcp_discovery_servers(request: Request) -> dict[str, Any]:
     """Expose only eligible names and targets to the trusted approval UI."""
@@ -177,7 +187,9 @@ def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
                 specs = client.list_tools()
             finally:
                 client.close()
-            count = catalog.put(user_id, server_name, fingerprint, specs)
+            count = catalog.put(
+                user_id, server_name, fingerprint, _mcp_visible_specs(cfg, specs)
+            )
             return ToolResult(
                 tool_name=action,
                 content=f"MCP discovery completed: {count} tools",
@@ -226,14 +238,14 @@ async def request_mcp_tool_call(
         cfg, host, fingerprint = _configured_mcp_server(server_name)
         stop.check()
         resource = f"{host}/{tool_name}"
+        reviewed = next(
+            (tool for tool in catalog.get(user_id, server_name, fingerprint)
+             if tool["name"] == tool_name), None,
+        )
         if (
             not capabilities.check(user_id, "mcp:connect", host)
             or not capabilities.check(user_id, "mcp:execute", resource)
-            or tool_name not in {
-                tool["name"] for tool in catalog.get(
-                    user_id, server_name, fingerprint
-                )
-            }
+            or reviewed is None
         ):
             raise PolicyDenied("MCP tool call is not authorized")
     except PolicyDenied as exc:
@@ -270,11 +282,9 @@ async def request_mcp_tool_call(
                 or not hmac.compare_digest(current_digest, digest)
                 or not capabilities.check(approver, "mcp:connect", host)
                 or not capabilities.check(approver, "mcp:execute", resource)
-                or tool_name not in {
-                    tool["name"] for tool in catalog.get(
-                        approver, server_name, fingerprint
-                    )
-                }
+                or reviewed not in catalog.get(
+                    approver, server_name, fingerprint
+                )
             ):
                 policy.record_decision(
                     "mcp.call", "mcp:execute", "denied",
@@ -289,9 +299,11 @@ async def request_mcp_tool_call(
             client = MCPClient(transport)
             try:
                 client.initialize()
-                live_tools = client.list_tools()
-                if tool_name not in {spec.name for spec in live_tools}:
-                    raise PolicyDenied("Approved MCP tool is no longer available")
+                from openjarvis.security.mcp_catalog import _metadata
+
+                live_tools = _mcp_visible_specs(cfg, client.list_tools())
+                if reviewed not in _metadata(live_tools):
+                    raise PolicyDenied("Approved MCP tool metadata changed")
                 stop.check()
                 if not capabilities.check(approver, "mcp:execute", resource):
                     raise PolicyDenied("MCP tool capability was revoked")
