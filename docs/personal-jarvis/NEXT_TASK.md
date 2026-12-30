@@ -226,3 +226,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 후속: CLI 외부 연결 초기 회귀 6건 통과. `--list`의 외부 생성자 호출과 `--disconnect`·알 수 없는 인증 유형의 CLI 생성 우회를 차단하는 확대 변경을 Windows에서 검증한다. 이후 보호 런타임의 독립 Connector 직접 호출과 검색 SDK 경계를 확인한다.
 
 2026-12-30 검증: 확대 CLI/REST 경계 pytest 16건, Ruff 통과 및 깨끗한 작업 트리. 다음은 독립 OAuth·Connector 호출자가 앱 소유 정책 없이 네트워크를 여는 경로를 찾아 보호 런타임에서 차단하고, 검색 SDK 및 MCP 호출 승인 경계를 점검한다.
+
+2026-12-30 직접 호출 점검: `connect_cmd.py`의 CLI 진입점은 기본 거부로 닫혔지만 `connectors/oauth.py`의 독립 `run_connector_oauth()`·`exchange_google_token()`은 정책 없이 직접 HTTP를 사용하는 임베디드 계약이 남는다. 또한 `tools/http_request.py`는 자체 SSRF 검사 뒤 Rust 또는 일반 `httpx.request`로 호출하므로 앱 소유 OutboundNetworkPolicy의 IP 고정·프록시 차단 경계를 아직 쓰지 않는다. 보호 런타임에서 이 도구가 생성·실행되는 경로와 승인 게이트를 먼저 확인하고, 정책 주입 또는 보호 실행 기본 거부를 회귀로 검증한다. 독립 임베디드 계약은 별도 결정 전까지 변경하지 않는다.
