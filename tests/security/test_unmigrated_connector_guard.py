@@ -71,3 +71,31 @@ def test_protected_status_reads_do_not_construct_unmigrated_connector(
     policy.record_decision.assert_called_once_with(
         "connector.sync", "web:read", "denied", "unmigrated_http_connector",
     )
+
+
+@pytest.mark.parametrize("connector_id", _UNMIGRATED)
+def test_other_protected_routes_deny_before_connector_construction(
+    connector_id: str,
+) -> None:
+    policy = MagicMock()
+    app = FastAPI()
+    app.include_router(create_connectors_router(network_policy=policy))
+    with (
+        patch("openjarvis.server.connectors_router._ensure_connectors_registered"),
+        patch("openjarvis.core.registry.ConnectorRegistry.contains", return_value=True),
+        patch("openjarvis.core.registry.ConnectorRegistry.get") as get,
+    ):
+        client = TestClient(app)
+        responses = (
+            client.post(f"/v1/connectors/{connector_id}/disconnect"),
+            client.get(f"/v1/connectors/{connector_id}/oauth/start"),
+            client.get(
+                f"/v1/connectors/{connector_id}/oauth/callback",
+                params={"code": "secret-code"},
+            ),
+            client.get(f"/v1/connectors/{connector_id}/sync"),
+        )
+    assert all(response.status_code == 403 for response in responses)
+    assert "secret-code" not in "".join(response.text for response in responses)
+    get.assert_not_called()
+    assert policy.record_decision.call_count == len(responses)
