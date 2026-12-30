@@ -212,3 +212,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 검증: MCP Desktop 진입점의 Windows Python 14건·하위 테스트 2건, Vitest 7건, 프런트엔드 빌드와 오프라인 Cargo 검사가 통과했다. Rustfmt 줄바꿈 수정 뒤 `cargo fmt --check`와 `git status --short`를 재확인한다. 이후 MCP 목록 조회 승인에 대한 실제 GUI 클릭은 별도 검증 항목이며, 도구별 호출 권한·인자 바인딩 승인 구현 전까지 `tools/call`을 열지 않는다.
 
 2026-12-30 후속 설계 점검: 현재 승인된 MCP `tools/list`는 도구 개수만 반환하고 클라이언트를 닫아, 신뢰된 Desktop이 실행할 도구 이름·인자 스키마를 검토할 목록이 없다. 다음 구현 순서는 (1) 승인된 탐색 결과의 비밀 제거된 도구 메타데이터를 서버 메모리에 짧은 TTL로 보관하고 전용 UI에 표시, (2) 선택한 도구 이름·정규화된 인자의 해시·서버 설정 지문·사용자·호스트에 묶인 단일 호출 승인, (3) 승인 소비 직전 설정·권한·Emergency Stop·도구 스키마 재확인과 한 번만 `tools/call`을 허용하는 전송, (4) 거절·취소·만료·재실행 0건 회귀다. 이 계약이 완성될 때까지 기존 외부 MCP `tools/call` 차단을 유지한다.
+
+2026-12-30 구현: 승인된 MCP 탐색 결과의 비밀 제거 메타데이터를 앱 메모리에 5분간 보관하고, 신뢰된 Desktop 전용 조회 경로를 추가했다. Windows에서 `tests/security/test_mcp_catalog.py`, `test_mcp_discovery_approval.py`, `test_mcp_dynamic_policy.py`와 Ruff를 확인한다. 다음은 승인 창에서 이 목록을 표시하고, 이후 호출 인자의 사용자 검토·일회성 `tools/call` 승인으로 이어간다. 외부 도구 실행은 아직 차단한다.
