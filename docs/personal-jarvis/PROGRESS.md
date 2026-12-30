@@ -535,3 +535,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 보호된 REST의 `GET /v1/connectors`가 미이관 HTTP Connector 8종을 상태 조회 중 생성하지 않고 정적 `connected=false`로 표시한다. 개별 `GET /v1/connectors/{id}`는 인스턴스·OAuth URL·도구 조회 전 403으로 거부한다. 정책 없는 임베디드 라우터 계약은 유지한다.
 - 8종의 목록·상세 조회 생성 0건 회귀를 추가했다. Windows 대상 pytest·Ruff는 확인 대기 중이다. 나머지 Connector 직접 호출과 MCP 도구 실행의 승인은 미완료다.
+
+- Windows 최신 브랜치에서 미이관 Connector 목록·상세 조회와 OAuth 기존 회귀 35건 및 하위 테스트 6건, Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과).
