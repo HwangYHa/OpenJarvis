@@ -510,3 +510,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - 후속 경로 확인: Connector REST의 예약 `SyncScheduler`는 현재 RSS만 `_start_rss_sync`에 등록한다. CLI `jarvis connect --sync`는 아직 미구현이지만 CLI OAuth 연결은 `run_connector_oauth`를 직접 호출하므로 중앙 승인·목적지 정책 경계가 없다. 보호된 REST 기본 거부만으로 직접 CLI·독립 Connector 호출까지 완료했다고 보지 않는다.
 
 - Windows 재검증에서 미이관 Connector 기본 거부·OAuth 기존 회귀 27건과 하위 테스트 6건, Ruff가 통과했고 작업 트리는 깨끗하다(사용자 실행 결과). 기존 OAuth 테스트 픽스처가 최초 패키지 import 때 자동 등록된 Connector를 다시 등록하던 순서 의존성을 수정했다. Phase 2.3.3 완료 조건인 CLI/직접 호출 경계 및 MCP 도구별 승인 검증은 남아 있다.
+
+### Phase 2.3.3 CLI 외부 Connector 연결 기본 거부 (2026-12-30 KST)
+
+- `jarvis connect`의 OAuth 및 개인 토큰 연결은 신뢰된 Desktop 승인 세션이 없는 CLI에서 Connector 인스턴스 생성·비밀 입력·OAuth 브라우저/콜백 전에 차단한다. 로컬 filesystem 연결 경로는 유지한다.
+- CLI 회귀에서 두 인증 유형의 생성·프롬프트·OAuth 실행 0건을 검증하도록 추가했다. Windows pytest·Ruff는 아직 확인 전이다. `--list`의 상태 조회, 직접 Connector API 호출 및 기타 CLI 경로는 계속 조사한다.
