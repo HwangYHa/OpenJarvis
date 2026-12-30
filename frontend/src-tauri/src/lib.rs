@@ -4176,7 +4176,9 @@ async fn approval_decide(
 fn validate_mcp_server_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.len() > 64
-        || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
         return Err("invalid MCP server name".into());
     }
