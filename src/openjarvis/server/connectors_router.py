@@ -821,6 +821,7 @@ def create_connectors_router(
                 status_code=404,
                 detail=f"Connector '{connector_id}' not found",
             )
+        _deny_unmigrated_http(connector_id)
         instance = _get_or_create(connector_id)
         with _sync_lock:
             _sync_generations[connector_id] = _sync_generations.get(connector_id, 0) + 1
@@ -932,6 +933,7 @@ def create_connectors_router(
         _ensure_connectors_registered()
         if not ConnectorRegistry.contains(connector_id):
             raise HTTPException(404, f"Connector '{connector_id}' not found")
+        _deny_unmigrated_http(connector_id)
 
         provider = get_provider_for_connector(connector_id)
         if not provider:
@@ -993,6 +995,7 @@ def create_connectors_router(
         )
 
         _ensure_connectors_registered()
+        _deny_unmigrated_http(connector_id)
 
         _reject_pending_disconnect(connector_id)
 
@@ -1298,6 +1301,7 @@ def create_connectors_router(
                 status_code=404,
                 detail=f"Connector '{connector_id}' not found",
             )
+        _deny_unmigrated_http(connector_id)
         instance = _get_or_create(connector_id)
         try:
             status = instance.sync_status()
