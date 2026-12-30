@@ -68,3 +68,22 @@ export async function decideSecureApproval(
 export async function cancelSecureApproval(id: string): Promise<ApprovalDecisionResult> {
   return invoke('approval_cancel', { requestId: id });
 }
+
+export type McpDiscoveryServer = { name: string; target: string };
+
+export async function listMcpDiscoveryServers(): Promise<McpDiscoveryServer[]> {
+  const result = await invoke<{ servers: McpDiscoveryServer[] }>('approval_mcp_servers');
+  if (!Array.isArray(result?.servers) || !result.servers.every(
+    server => typeof server?.name === 'string' && typeof server?.target === 'string',
+  )) {
+    throw new Error('Invalid MCP server list returned by the Desktop backend');
+  }
+  return result.servers;
+}
+
+export async function requestMcpDiscovery(serverName: string): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(serverName)) {
+    throw new Error('Invalid MCP server name');
+  }
+  await invoke('approval_mcp_discover', { serverName });
+}
