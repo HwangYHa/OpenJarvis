@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import queue
@@ -283,6 +284,8 @@ class StreamableHTTPTransport(MCPTransport):
         self._allow_external = allow_external
         self._configured_host = configured_host
         self._session_id: Optional[str] = None
+        self._tool_call_grant: tuple[str, str] | None = None
+        self._grant_lock = threading.Lock()
         self._client = httpx.Client(
             timeout=httpx.Timeout(
                 connect=connect_timeout,
@@ -320,28 +323,60 @@ class StreamableHTTPTransport(MCPTransport):
             headers["Mcp-Session-Id"] = self._session_id
         return headers
 
+    def permit_tool_call_once(self, tool_name: str, argument_digest: str) -> None:
+        """Arm exactly one approved invocation on this transport instance."""
+        from openjarvis.security.mcp_catalog import canonical_tool_call
+        from openjarvis.security.personal import PolicyDenied
+
+        canonical_tool_call(tool_name, {})
+        if len(argument_digest) != 64 or any(
+            char not in "0123456789abcdef" for char in argument_digest
+        ):
+            raise PolicyDenied("Invalid MCP approval digest")
+        with self._grant_lock:
+            if self._tool_call_grant is not None:
+                raise PolicyDenied("MCP tool call grant is already active")
+            self._tool_call_grant = (tool_name, argument_digest)
+
     def _post(self, request: MCPRequest) -> Any:
         """Post a request and return the raw httpx response."""
         import httpx
 
-        # A discovery grant must not become permission to run arbitrary MCP
-        # methods. Tool invocation needs a separate argument-bound approval.
-        if (
-            self._network_policy is not None
-            and self._allow_external
-            and request.method not in {
-                "initialize",
-                "notifications/initialized",
-                "tools/list",
-            }
-        ):
-            from openjarvis.security.personal import PolicyDenied
+        if self._network_policy is not None and self._allow_external:
+            if request.method == "tools/call":
+                from openjarvis.security.mcp_catalog import canonical_tool_call
+                from openjarvis.security.personal import PolicyDenied
 
-            self._network_policy.record_decision(
-                "mcp.transport", "mcp:execute", "denied",
-                "method_requires_approval",
-            )
-            raise PolicyDenied("MCP method requires separate approval")
+                params = request.params
+                try:
+                    if not isinstance(params, dict):
+                        raise ValueError("Invalid MCP parameters")
+                    _, digest = canonical_tool_call(
+                        params.get("name"), params.get("arguments")
+                    )
+                except ValueError as exc:
+                    raise PolicyDenied("Invalid MCP tool call") from exc
+                with self._grant_lock:
+                    grant = self._tool_call_grant
+                    self._tool_call_grant = None
+                if grant is None or grant[0] != params["name"] or not hmac.compare_digest(
+                    grant[1], digest
+                ):
+                    self._network_policy.record_decision(
+                        "mcp.transport", "mcp:execute", "denied",
+                        "method_requires_approval",
+                    )
+                    raise PolicyDenied("MCP tool call requires exact approval")
+            elif request.method not in {
+                "initialize", "notifications/initialized", "tools/list",
+            }:
+                from openjarvis.security.personal import PolicyDenied
+
+                self._network_policy.record_decision(
+                    "mcp.transport", "mcp:execute", "denied",
+                    "method_requires_approval",
+                )
+                raise PolicyDenied("MCP method requires separate approval")
 
         headers = self._build_headers()
         try:
