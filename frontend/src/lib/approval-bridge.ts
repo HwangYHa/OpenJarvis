@@ -87,3 +87,23 @@ export async function requestMcpDiscovery(serverName: string): Promise<void> {
   }
   await invoke('approval_mcp_discover', { serverName });
 }
+
+export type McpToolField = { name: string; type: string; required: boolean };
+export type McpApprovedTool = { name: string; fields: McpToolField[] };
+
+export async function listApprovedMcpTools(serverName: string): Promise<McpApprovedTool[]> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(serverName)) {
+    throw new Error('Invalid MCP server name');
+  }
+  const result = await invoke<{ tools: McpApprovedTool[] }>(
+    'approval_mcp_tools', { serverName },
+  );
+  if (!Array.isArray(result?.tools) || !result.tools.every(
+    tool => typeof tool?.name === 'string' && Array.isArray(tool.fields) &&
+      tool.fields.every(field => typeof field?.name === 'string' &&
+        typeof field?.type === 'string' && typeof field?.required === 'boolean'),
+  )) {
+    throw new Error('Invalid MCP tool list returned by the Desktop backend');
+  }
+  return result.tools;
+}
