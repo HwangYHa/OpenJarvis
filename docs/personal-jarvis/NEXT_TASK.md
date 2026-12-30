@@ -220,3 +220,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 종료 점검: Desktop MCP 도구 목록 표시의 Windows Vitest 9건·빌드·Rustfmt·오프라인 Cargo 검사 통과. 다음 회귀는 미이관 Connector 8종의 보호 REST 연결/동기화 기본 거부다. 이후 (1) CLI·스케줄러와 나머지 Connector/OAuth/SDK 직접 HTTP 전수 경로 확인, (2) MCP 도구별 인자 바인딩 승인 또는 명시적 기본 거부 계약 확정, (3) 보호 런타임의 우회 0건·감사 비밀 비노출 확대 회귀를 통과해야 Phase 2.3.3을 닫는다. 실제 완료율은 이 기준을 통과한 뒤에만 다시 산정한다.
 
 2026-12-30 검증: 미이관 Connector REST 기본 거부와 OAuth 기존 회귀 27건·하위 테스트 6건 및 Ruff 통과, Windows 작업 트리 깨끗함. 다음은 보호 실행에서 CLI OAuth와 독립 Connector 직접 HTTP 호출 경로의 기본 거부·정책 주입 여부를 좁혀 검증한다. MCP `tools/call` 인자 바인딩 승인은 별도 미완료 항목이다.
+
+2026-12-30 구현: CLI `jarvis connect`의 OAuth/토큰 설정을 승인 세션 없는 환경에서 기본 거부했다. Windows에서 `tests/cli/test_connect.py` 회귀와 Ruff를 검증한다. 이후 `--list` 상태 조회와 독립 Connector 호출의 네트워크 우회 여부를 조사한다. MCP 도구별 인자 바인딩 승인은 여전히 별도 완료 조건이다.
