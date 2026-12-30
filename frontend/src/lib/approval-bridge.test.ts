@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
   approvalSessionIssue, isSecurityApprovalWindow, listSecureApprovals, openApprovalWindow,
-  reconnectSecureApprovals,
+  reconnectSecureApprovals, listMcpDiscoveryServers, requestMcpDiscovery,
 } from './approval-bridge';
 
 const { invoke, getCurrentWebviewWindow } = vi.hoisted(() => ({
@@ -49,4 +49,22 @@ it('asks native IPC to reconnect without passing credentials or a decision', asy
   invoke.mockResolvedValueOnce(undefined);
   await reconnectSecureApprovals();
   expect(invoke.mock.calls).toEqual([['approval_reconnect']]);
+});
+
+it('lists eligible MCP targets and sends only the server name to native IPC', async () => {
+  invoke.mockResolvedValueOnce({ servers: [{ name: 'remote', target: 'https://mcp.example/mcp' }] })
+    .mockResolvedValueOnce({ status: 'pending_approval' });
+  await expect(listMcpDiscoveryServers()).resolves.toEqual([
+    { name: 'remote', target: 'https://mcp.example/mcp' },
+  ]);
+  await requestMcpDiscovery('remote');
+  expect(invoke.mock.calls).toEqual([
+    ['approval_mcp_servers'],
+    ['approval_mcp_discover', { serverName: 'remote' }],
+  ]);
+});
+
+it('rejects malformed MCP server names before invoking native IPC', async () => {
+  await expect(requestMcpDiscovery('../other')).rejects.toThrow('Invalid MCP server name');
+  expect(invoke).not.toHaveBeenCalled();
 });
