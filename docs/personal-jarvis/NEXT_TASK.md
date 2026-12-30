@@ -1,4 +1,4 @@
-# 다음 작업: Phase 2.3.3 HTTP 경계 마무리
+# 다음 작업: Phase 2.3.3 HTTP 경계 종료 조건
 
 최신 요약 (2026-12-29 KST): vLLM·LM Studio Local-Only 전송 경계의 Windows pytest 98건과 하위 테스트 10건, Ruff가 통과했다. 서버 동적 MCP HTTP 탐색의 앱 정책 주입·외부 기본 거부 패치를 Windows 대상 회귀로 검증한다. 이후 다른 로컬 호환 엔진과 남은 Connector·MCP·Hybrid 직접 HTTP를 조사한다. Phase 2.3.4 감사/Windows Job Object와 Phase 2.3.5 보안 최종 검증을 완료한 뒤 STEP 10을 종료한다. 다음은 Phase 3.1 Windows 화면 인식이다. 과거 작업 지시는 아래 날짜별 기록으로만 참고한다.
 
@@ -216,3 +216,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 구현: 승인된 MCP 탐색 결과의 비밀 제거 메타데이터를 앱 메모리에 5분간 보관하고, 신뢰된 Desktop 전용 조회 경로를 추가했다. Windows에서 `tests/security/test_mcp_catalog.py`, `test_mcp_discovery_approval.py`, `test_mcp_dynamic_policy.py`와 Ruff를 확인한다. 다음은 승인 창에서 이 목록을 표시하고, 이후 호출 인자의 사용자 검토·일회성 `tools/call` 승인으로 이어간다. 외부 도구 실행은 아직 차단한다.
 
 2026-12-30 추가: 승인된 MCP 도구 목록을 전용 Desktop 승인 창에서 읽고 표시하는 IPC·브리지·패널을 연결했다. Windows에서 브리지 Vitest, 프런트엔드 빌드, Rustfmt·오프라인 Cargo 검사를 확인한다. 다음은 실제 인자의 검토용 표시와 사용자·서버 설정·도구 이름·인자 해시에 묶인 일회성 승인 재개다. `tools/call`은 계속 기본 거부한다.
+
+2026-12-30 종료 점검: Desktop MCP 도구 목록 표시의 Windows Vitest 9건·빌드·Rustfmt·오프라인 Cargo 검사 통과. 다음 회귀는 미이관 Connector 8종의 보호 REST 연결/동기화 기본 거부다. 이후 (1) CLI·스케줄러와 나머지 Connector/OAuth/SDK 직접 HTTP 전수 경로 확인, (2) MCP 도구별 인자 바인딩 승인 또는 명시적 기본 거부 계약 확정, (3) 보호 런타임의 우회 0건·감사 비밀 비노출 확대 회귀를 통과해야 Phase 2.3.3을 닫는다. 실제 완료율은 이 기준을 통과한 뒤에만 다시 산정한다.
