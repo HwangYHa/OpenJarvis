@@ -51,6 +51,11 @@ def _disconnect_source(registry: object, source: str) -> None:
         return
 
     connector_cls = registry.get(source)  # type: ignore[attr-defined]
+    if getattr(connector_cls, "auth_type", "") != "filesystem":
+        console.print(
+            "[red]External connector changes require the Desktop approval flow.[/red]"
+        )
+        return
     try:
         instance = connector_cls()
         instance.disconnect()
