@@ -569,3 +569,9 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - Python 경계 테스트와 Windows TypeScript/Vitest·Rustfmt·Cargo 검증, 실제 GUI 승인 클릭은 아직 확인 전이다. 승인 창의 검토 이유에는 최대 4KiB로 제한된 JSON 인자가 포함되므로 민감한 인자를 넣지 않는 운영 정책과 비밀 비노출 재검토가 필요하다. 관리 에이전트의 동적 MCP 경로는 여전히 외부 도구 실행을 기본 거부한다.
 
 - 선행 MCP 인자 정규화 경계는 사용자 Windows 환경에서 pytest 18건·하위 테스트 8건과 Ruff가 통과했고 작업 트리가 깨끗했다(2026-12-31 KST). 이번 도구 호출 승인 구현에 대한 Windows 회귀 결과와는 구분한다.
+
+### Phase 2.3.3 CLI·별도 예약 실행의 SystemBuilder 경계 (2026-12-31 KST)
+
+- `jarvis agents run` 및 별도 scheduler가 사용하는 SystemBuilder는 보호 서버의 정책 주입 경로와 달랐다. 보호 모드에서는 HTTP 도구 별칭의 원본 구현에 보호 상태를 적용하고 WebSearchTool에 앱 보안 정책을 주입한다. 헤드리스 승인 continuation이 없는 검색은 승인 전 기본 거부하며, 아웃바운드 정책이 없으면 검색 도구를 실행 목록에서 제외한다. 두 ToolExecutor에 승인 관리자와 Emergency Stop을 연결했다.
+- SystemBuilder의 외부 HTTP MCP 전송에는 보호 정책과 `allow_external=False`를 주입한다. 정책 자체가 없으면 클라이언트 생성 전 거부한다. 명시적으로 보안을 끈 임베디드 빌더 계약은 유지한다. 대상 회귀를 추가했으며 Windows pytest·Ruff는 아직 확인 전이다.
+- MCP 승인 Native Confirmation에 서버로 도구 이름과 JSON 인자가 전송된다는 사실을 표시하고, 목록 조회도 외부 서버 접촉으로 설명한다. 승인 직전 설정·권한·catalog를 한 번 더 검사하고 설정의 include/exclude 필터를 등록 단계에도 적용한다. Windows GUI·Rust 검증은 대기 중이다.
