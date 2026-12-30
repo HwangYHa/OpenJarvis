@@ -517,3 +517,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - CLI 회귀에서 두 인증 유형의 생성·프롬프트·OAuth 실행 0건을 검증하도록 추가했다. Windows pytest·Ruff는 아직 확인 전이다. `--list`의 상태 조회, 직접 Connector API 호출 및 기타 CLI 경로는 계속 조사한다.
 
 - CLI 외부 Connector 설정 Windows 회귀 6건과 Ruff 통과(사용자 실행 결과). 후속으로 `--list` 상태 조회가 외부 Connector 생성자를 실행하지 않도록 바꾸고, `--disconnect` 및 알 수 없는 인증 유형도 Desktop 승인 경로로 제한했다. 로컬 filesystem 인스턴스와 해제는 유지한다. 이 확대 변경의 Windows 회귀·Ruff는 아직 미검증이다.
+
+- Windows에서 CLI 목록·연결·해제 기본 거부 및 미이관 REST 회귀 16건, Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 직접 Connector 호출·검색 SDK·MCP `tools/call` 승인 경계와 확대 회귀는 아직 종료 조건이다.
