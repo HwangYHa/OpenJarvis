@@ -315,7 +315,9 @@ async def request_mcp_tool_call(
             return ToolResult(
                 tool_name=action,
                 content=(
-                    "MCP tool call completed" if succeeded else "MCP tool reported failure"
+                    "MCP tool call completed"
+                    if succeeded
+                    else "MCP tool reported failure"
                 ),
                 success=succeeded,
             )
