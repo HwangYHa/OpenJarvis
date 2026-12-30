@@ -217,6 +217,8 @@ class SystemBuilder:
             capability_policy=sec.capability_policy,
             rate_limiter=sec.rate_limiter,
         )
+        if config.security.enabled:
+            tool_list = self._protect_tool_instances(tool_list, sec)
         tool_executor = (
             ToolExecutor(
                 tool_list,
@@ -253,6 +255,8 @@ class SystemBuilder:
                     tool_executor=tool_executor,
                 )
                 tool_list.extend(skill_tools)
+                if config.security.enabled:
+                    tool_list = self._protect_tool_instances(tool_list, sec)
                 if tool_list:
                     tool_executor = ToolExecutor(
                         tool_list,
@@ -266,9 +270,6 @@ class SystemBuilder:
                 skill_few_shot_examples = skill_manager.get_few_shot_examples()
             except Exception as exc:
                 logger.warning("Failed to initialize skills: %s", exc)
-
-        if config.security.enabled:
-            tool_list = self._protect_tool_instances(tool_list, sec)
 
         container_runner = self._setup_sandbox(config)
         scheduler_store, task_scheduler = self._setup_scheduler(config, bus)
