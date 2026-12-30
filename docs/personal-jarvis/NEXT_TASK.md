@@ -230,3 +230,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-30 직접 호출 점검: `connect_cmd.py`의 CLI 진입점은 기본 거부로 닫혔지만 `connectors/oauth.py`의 독립 `run_connector_oauth()`·`exchange_google_token()`은 정책 없이 직접 HTTP를 사용하는 임베디드 계약이 남는다. 또한 `tools/http_request.py`는 자체 SSRF 검사 뒤 Rust 또는 일반 `httpx.request`로 호출하므로 앱 소유 OutboundNetworkPolicy의 IP 고정·프록시 차단 경계를 아직 쓰지 않는다. 보호 런타임에서 이 도구가 생성·실행되는 경로와 승인 게이트를 먼저 확인하고, 정책 주입 또는 보호 실행 기본 거부를 회귀로 검증한다. 독립 임베디드 계약은 별도 결정 전까지 변경하지 않는다.
 
 2026-12-30 구현: 보호된 서버·serve에서 범용 `http_request` 도구의 직접 Rust/httpx 요청을 기본 거부하고 URL·비밀 비노출 단독·앱 회귀를 추가했다. Windows에서 `tests/tools/test_http_request.py`, `tests/server/test_security_factory_wiring.py`, `tests/cli/test_serve_tools.py`와 Ruff를 확인한다. 이후 custom spec 래퍼·독립 Connector 경로를 확인한다.
+
+2026-12-30 검증: 보호된 범용 HTTP 도구 Windows 회귀 54건과 Ruff 통과, 작업 트리 깨끗함. 다음은 custom spec 래퍼에서 앱 정책 주입이 원본 도구에 도달하는지 확인하고 우회 0건을 검증한다.
