@@ -305,8 +305,19 @@ async def request_mcp_tool_call(
                 if reviewed not in _metadata(live_tools):
                     raise PolicyDenied("Approved MCP tool metadata changed")
                 stop.check()
-                if not capabilities.check(approver, "mcp:execute", resource):
-                    raise PolicyDenied("MCP tool capability was revoked")
+                _, latest_host, latest_fingerprint = _configured_mcp_server(
+                    server_name
+                )
+                if (
+                    latest_host != host
+                    or not hmac.compare_digest(latest_fingerprint, fingerprint)
+                    or not capabilities.check(approver, "mcp:connect", host)
+                    or not capabilities.check(approver, "mcp:execute", resource)
+                    or reviewed not in catalog.get(
+                        approver, server_name, fingerprint
+                    )
+                ):
+                    raise PolicyDenied("MCP tool approval scope changed before call")
                 transport.permit_tool_call_once(tool_name, digest)
                 result = client.call_tool(tool_name, copied)
             finally:
