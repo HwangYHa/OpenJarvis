@@ -91,6 +91,7 @@ def test_connect_disconnect() -> None:
     runner = CliRunner()
 
     mock_cls = mock.MagicMock()
+    mock_cls.auth_type = "filesystem"
     mock_instance = mock.MagicMock()
     mock_cls.return_value = mock_instance
 
@@ -104,7 +105,7 @@ def test_connect_disconnect() -> None:
             return_value=mock_cls,
         ),
     ):
-        result = runner.invoke(cli, ["connect", "--disconnect", "gmail"])
+        result = runner.invoke(cli, ["connect", "--disconnect", "obsidian"])
 
     assert result.exit_code == 0
     mock_instance.disconnect.assert_called_once()
@@ -151,4 +152,25 @@ def test_connect_list_does_not_construct_external_sources() -> None:
             result = runner.invoke(cli, ["connect", "--list"])
         assert result.exit_code == 0
         assert "Desktop approval required" in result.output
+        connector_cls.assert_not_called()
+
+
+def test_connect_disconnect_external_requires_desktop_approval() -> None:
+    runner = CliRunner()
+    for auth_type in ("oauth", "token", "unknown"):
+        connector_cls = mock.MagicMock()
+        connector_cls.auth_type = auth_type
+        with (
+            mock.patch(
+                "openjarvis.core.registry.ConnectorRegistry.contains",
+                return_value=True,
+            ),
+            mock.patch(
+                "openjarvis.core.registry.ConnectorRegistry.get",
+                return_value=connector_cls,
+            ),
+        ):
+            result = runner.invoke(cli, ["connect", "--disconnect", "external"])
+        assert result.exit_code == 0
+        assert "Desktop approval" in result.output
         connector_cls.assert_not_called()
