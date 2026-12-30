@@ -49,6 +49,7 @@ class SystemBuilder:
         self._speech: Optional[bool] = None
         self._mcp_clients: List = []
         self._mcp_tools: List[BaseTool] = []
+        self._security_context: Any = None
 
     def engine(self, key: str) -> SystemBuilder:
         self._engine_key = key
@@ -184,6 +185,7 @@ class SystemBuilder:
         from openjarvis.security import setup_security
 
         sec = setup_security(config, engine, bus)
+        self._security_context = sec
         engine = sec.engine
         agent_name = self._agent_name or config.agent.default_agent
 
@@ -222,6 +224,8 @@ class SystemBuilder:
                 capability_policy=sec.capability_policy,
                 agent_id=agent_name,
                 rate_limiter=sec.rate_limiter,
+                approval_manager=sec.approvals,
+                emergency_stop=sec.emergency_stop,
             )
             if tool_list
             else None
@@ -256,10 +260,28 @@ class SystemBuilder:
                         capability_policy=sec.capability_policy,
                         agent_id=agent_name,
                         rate_limiter=sec.rate_limiter,
+                        approval_manager=sec.approvals,
+                        emergency_stop=sec.emergency_stop,
                     )
                 skill_few_shot_examples = skill_manager.get_few_shot_examples()
             except Exception as exc:
                 logger.warning("Failed to initialize skills: %s", exc)
+
+        if config.security.enabled:
+            from openjarvis.tools.http_request import HttpRequestTool
+            from openjarvis.tools.web_search import WebSearchTool
+
+            for candidate in tool_list:
+                tool = getattr(candidate, "_wrapped", candidate)
+                if isinstance(tool, HttpRequestTool):
+                    tool._protected_runtime = True
+                if isinstance(tool, WebSearchTool):
+                    tool._network_policy = sec.network_policy
+                    tool._capability_policy = sec.capability_policy
+                    tool._emergency_stop = sec.emergency_stop
+                    tool._approval_manager = sec.approvals
+                    # A headless builder has no trusted Desktop continuation.
+                    tool._approval_registry = None
 
         container_runner = self._setup_sandbox(config)
         scheduler_store, task_scheduler = self._setup_scheduler(config, bus)
@@ -701,7 +723,18 @@ class SystemBuilder:
         args = cfg.get("args", [])
 
         if url:
-            transport = StreamableHTTPTransport(url=url, token=token)
+            if self._config.security.enabled:
+                from openjarvis.security.personal import PolicyDenied
+
+                policy = getattr(self._security_context, "network_policy", None)
+                if policy is None:
+                    raise PolicyDenied("MCP outbound policy is unavailable")
+                transport = StreamableHTTPTransport(
+                    url=url, token=token, network_policy=policy,
+                    allow_external=False,
+                )
+            else:
+                transport = StreamableHTTPTransport(url=url, token=token)
         elif command:
             transport = StdioTransport(command=[command] + args)
         else:
