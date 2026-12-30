@@ -483,3 +483,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 전용 Security approvals 창에 권한이 있는 MCP 서버 이름·대상을 표시하고, 명시적 버튼 클릭으로 한 서버의 일회성 탐색 승인을 등록한다. React는 서버 이름만 Rust IPC에 전달한다. Rust는 승인 창 레이블과 신뢰 세션을 확인하고 이름 형식을 검사한 뒤 백엔드의 서버 목록 GET·탐색 POST를 호출한다. 기존 Native Confirmation과 승인 목록의 대상 검토를 재사용한다.
 - 브리지의 서버 이름 검증·IPC 인수 회귀를 추가했다. Windows TypeScript/Vitest, Tauri 빌드·Rustfmt, 최신 백엔드 목록 테스트와 실제 GUI 클릭은 아직 확인 전이다. 외부 MCP 도구 실행은 계속 차단한다.
+
+- Windows 최신 브랜치에서 MCP 승인·동적 정책 Python 14건과 하위 테스트 2건, 프런트엔드 브리지 Vitest 7건, TypeScript·Vite 프로덕션 빌드 및 Cargo 오프라인 검사가 통과했다(사용자 실행 결과). Rustfmt 한 줄 차이는 후속 커밋 `ff2cc29d`에서 수정했으며 재검사 대기 중이다. 실제 GUI 승인 클릭·Tauri 프로덕션 빌드는 미검증이다.
