@@ -526,3 +526,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - 도구 단독·앱 팩토리 회귀를 추가했다. Windows pytest·Ruff 및 전체 도구 구성 경로 확대 검증은 미실행이다. 승인 가능한 범용 HTTP 전송은 별도 승인·목적지 바인딩 구현 전까지 닫혀 있다.
 
 - Windows에서 범용 HTTP 도구·앱 팩토리·serve 대상 회귀 54건, Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). custom spec 래퍼와 독립 Connector 호출 경계는 아직 확인 전이다.
+
+- 보호 앱의 범용 HTTP 도구 주입을 실행 도구의 표시 이름이 아닌 실제 인스턴스 기준으로 바꿨다. custom spec이 이름을 바꿔 `_SpecOverrideTool`로 감싸도 원본 `HttpRequestTool`을 기본 거부하며, 별칭 호출의 외부 요청 0건 회귀를 추가했다. Windows 대상 회귀·Ruff 검증 대기 중이다.
