@@ -595,3 +595,36 @@ def test_factory_denies_http_hidden_behind_custom_tool_spec() -> None:
         result = wrapped.execute(url="https://example.test/private")
     assert result.success is False
     outbound.assert_not_called()
+
+
+def test_factory_wires_web_search_hidden_behind_custom_spec() -> None:
+    from unittest.mock import patch
+
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.agents.tool_resolver import _SpecOverrideTool
+    from openjarvis.security.personal import ApprovalManager, OutboundNetworkPolicy
+    from openjarvis.tools.web_search import WebSearchTool
+
+    approvals = ApprovalManager()
+    policy = OutboundNetworkPolicy(search_allowlist=["api.you.com"])
+    web = WebSearchTool(engine="youcom")
+    wrapped = _SpecOverrideTool(
+        web,
+        {"type": "function", "function": {
+            "name": "custom_search", "description": "Search",
+            "parameters": {"type": "object", "properties": {}},
+        }},
+    )
+    agent = OrchestratorAgent(MagicMock(), "model", tools=[wrapped])
+    app = create_app(
+        MagicMock(), "model", agent=agent, config=_runtime_config(),
+        security_context=SecurityContext(engine=MagicMock(), network_policy=policy),
+        approval_manager=approvals,
+        capability_policy=CapabilityPolicy(default_deny=True),
+    )
+    assert web._network_policy is policy
+    assert web._approval_registry is app.state.approval_execution_registry
+    with patch("openjarvis.tools.web_search.httpx.get") as outbound:
+        pending = wrapped.execute(query="private query")
+    assert pending.metadata["pending"] is True
+    outbound.assert_not_called()
