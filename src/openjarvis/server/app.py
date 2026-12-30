@@ -548,6 +548,12 @@ def create_app(
     # approval. A protected tool with no registry remains fail-closed.
     if network_policy is not None and agent_executor is not None:
         agent_executor._network_policy = network_policy
+        http_tool = getattr(agent_executor, "_tools", {}).get("http_request")
+        if http_tool is not None:
+            from openjarvis.tools.http_request import HttpRequestTool
+
+            if isinstance(http_tool, HttpRequestTool):
+                http_tool._protected_runtime = True
         web_tool = getattr(agent_executor, "_tools", {}).get("web_search")
         if web_tool is not None:
             from openjarvis.tools.web_search import WebSearchTool
