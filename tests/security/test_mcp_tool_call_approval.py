@@ -202,6 +202,24 @@ def test_mcp_tool_error_does_not_leak_result(approved_app):
     assert "private error" not in str(result.json())
 
 
+
+def test_configured_exclusion_blocks_discovery_and_call(approved_app):
+    http, state, servers, client, transport = approved_app
+    servers[0]["exclude_tools"] = ["safe_tool"]
+    from openjarvis.server.security_approval_routes import _configured_mcp_server
+
+    _, _, fingerprint = _configured_mcp_server("remote")
+    state.mcp_discovery_catalog.put(
+        "desktop", "remote", fingerprint,
+        [SimpleNamespace(name="safe_tool", parameters={})],
+    )
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    # Even a stale catalog entry must not bypass the current configured filter.
+    assert pending.status_code == 403
+    client.assert_not_called()
+    transport.assert_not_called()
+
+
 def test_transport_consumes_exact_call_grant_before_post():
     policy = MagicMock()
     policy.request.return_value = MagicMock(
