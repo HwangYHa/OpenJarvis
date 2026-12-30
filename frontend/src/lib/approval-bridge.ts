@@ -107,3 +107,15 @@ export async function listApprovedMcpTools(serverName: string): Promise<McpAppro
   }
   return result.tools;
 }
+
+export async function requestMcpToolCall(
+  serverName: string, toolName: string, argumentsValue: Record<string, unknown>,
+): Promise<void> {
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(serverName) ||
+      !/^[A-Za-z0-9_.-]{1,128}$/.test(toolName)) {
+    throw new Error('Invalid MCP call target');
+  }
+  await invoke('approval_mcp_call', {
+    serverName, toolName, arguments: argumentsValue,
+  });
+}
