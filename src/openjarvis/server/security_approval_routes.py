@@ -196,6 +196,125 @@ def request_mcp_discovery(server_name: str, request: Request) -> dict[str, str]:
     return {"status": "pending_approval", "approval_id": approval.id}
 
 
+
+@router.post("/mcp/{server_name}/tools/{tool_name}/call", status_code=202)
+async def request_mcp_tool_call(
+    server_name: str, tool_name: str, request: Request,
+) -> dict[str, str]:
+    """Register one reviewed, immutable tool call; no network at registration."""
+    from openjarvis.security.mcp_catalog import canonical_tool_call
+
+    user_id = _require_trusted_ui(request)
+    state = request.app.state
+    manager = _manager(request)
+    registry = getattr(state, "approval_execution_registry", None)
+    policy = getattr(state, "outbound_network_policy", None)
+    capabilities = getattr(state, "capability_policy", None)
+    stop = getattr(state, "emergency_stop", None)
+    catalog = getattr(state, "mcp_discovery_catalog", None)
+    if any(value is None for value in (registry, policy, capabilities, stop, catalog)):
+        raise HTTPException(503, "MCP tool approval is unavailable")
+    try:
+        body = await request.json()
+        if not isinstance(body, dict) or set(body) != {"arguments"}:
+            raise ValueError("Invalid MCP call body")
+        copied, digest = canonical_tool_call(tool_name, body["arguments"])
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(422, "Invalid MCP tool arguments") from exc
+
+    try:
+        cfg, host, fingerprint = _configured_mcp_server(server_name)
+        stop.check()
+        resource = f"{host}/{tool_name}"
+        if (
+            not capabilities.check(user_id, "mcp:connect", host)
+            or not capabilities.check(user_id, "mcp:execute", resource)
+            or tool_name not in {
+                tool["name"] for tool in catalog.get(
+                    user_id, server_name, fingerprint
+                )
+            }
+        ):
+            raise PolicyDenied("MCP tool call is not authorized")
+    except PolicyDenied as exc:
+        policy.record_decision(
+            "mcp.call", "mcp:execute", "denied", "registration_denied"
+        )
+        raise HTTPException(403, str(exc)) from exc
+
+    bound = {
+        "server": server_name, "url": cfg["url"],
+        "config_fingerprint": fingerprint, "user": user_id,
+        "tool": tool_name, "arguments_digest": digest,
+    }
+    action = "mcp_call"
+    # This bounded JSON is visible only via the trusted Desktop approval
+    # session. Never place it in network-policy or persistent audit events.
+    review = json.dumps(copied, sort_keys=True, ensure_ascii=False)
+
+    def before_publish(approval: Any) -> None:
+        def resume(approver: str) -> Any:
+            from openjarvis.core.types import ToolResult
+            from openjarvis.mcp.client import MCPClient
+            from openjarvis.mcp.transport import StreamableHTTPTransport
+            from openjarvis.security.mcp_catalog import canonical_tool_call
+
+            stop.check()
+            _, current_host, current_fingerprint = _configured_mcp_server(
+                server_name
+            )
+            _, current_digest = canonical_tool_call(tool_name, copied)
+            if (
+                approver != user_id or current_host != host
+                or not hmac.compare_digest(current_fingerprint, fingerprint)
+                or not hmac.compare_digest(current_digest, digest)
+                or not capabilities.check(approver, "mcp:connect", host)
+                or not capabilities.check(approver, "mcp:execute", resource)
+                or tool_name not in {
+                    tool["name"] for tool in catalog.get(
+                        approver, server_name, fingerprint
+                    )
+                }
+            ):
+                policy.record_decision(
+                    "mcp.call", "mcp:execute", "denied",
+                    "scope_or_capability_changed",
+                )
+                raise PolicyDenied("MCP tool approval scope changed")
+            manager.consume(approval.id, action, bound)
+            transport = StreamableHTTPTransport(
+                cfg["url"], token=cfg.get("token"), network_policy=policy,
+                allow_external=True, configured_host=host,
+            )
+            client = MCPClient(transport)
+            try:
+                client.initialize()
+                live_tools = client.list_tools()
+                if tool_name not in {spec.name for spec in live_tools}:
+                    raise PolicyDenied("Approved MCP tool is no longer available")
+                stop.check()
+                if not capabilities.check(approver, "mcp:execute", resource):
+                    raise PolicyDenied("MCP tool capability was revoked")
+                transport.permit_tool_call_once(tool_name, digest)
+                client.call_tool(tool_name, copied)
+            finally:
+                client.close()
+            return ToolResult(
+                tool_name=action, content="MCP tool call completed", success=True,
+            )
+
+        registry.register_action(
+            approval.id, resume, expires_at=approval.expires_at
+        )
+
+    approval = manager.request(
+        action, bound,
+        reason=f"Call MCP tool {server_name}/{tool_name} with arguments: {review}",
+        target=cfg["url"], before_publish=before_publish,
+    )
+    return {"status": "pending_approval", "approval_id": approval.id}
+
+
 def _manager(request: Request) -> Any:
     manager = getattr(request.app.state, "approval_manager", None)
     if manager is None:
