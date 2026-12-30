@@ -260,3 +260,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 구현: MCP 도구 호출의 JSON 인자 정규화·크기/깊이 제한·해시 결합 기반을 추가했다. Windows에서 `tests/security/test_mcp_catalog.py`, `tests/security/test_mcp_discovery_approval.py`, `tests/security/test_mcp_dynamic_policy.py` 및 Ruff를 검증한다. 다음은 신뢰 Desktop이 실제 도구/인자를 확인하고 등록하는 일회성 승인과 소비 직전 동일성 재검사다. `tools/call`은 계속 기본 거부다.
 
 2026-12-31 추가: MCP Desktop 도구별 JSON 인자 입력·신뢰 Rust IPC, 서버의 사용자/서버 설정/도구/인자 해시 일회성 승인, 전송의 단일 `tools/call` 허가 및 거절·재실행 회귀를 구현했다. Windows에서 `tests/security/test_mcp_tool_call_approval.py`, `test_mcp_discovery_approval.py`, `test_mcp_dynamic_policy.py`, `tests/mcp/test_streamable_http_transport.py`를 검증하고 Ruff, 프런트엔드 빌드·Vitest, Cargo fmt/check를 확인한다. 실제 GUI 클릭·민감 인자 표시 검토와 독립 Connector/검색 SDK 직접 호출 경계, 보호 경로 확대 회귀를 끝내기 전에는 Phase 2.3.3을 종료하지 않는다.
+
+2026-12-31 추가: CLI `jarvis agents run` 및 별도 scheduler의 SystemBuilder에서 HTTP 도구·별칭 검색과 외부 MCP 정책 주입 누락을 찾아 보호 모드 기본 거부로 수정했다. `tests/security/test_system_builder_outbound.py`와 MCP 호출 승인 회귀를 Windows에서 검사한다. 이어서 나머지 Connector/OAuth·검색 SDK 독립 호출과 전체 보호 경로 확대 회귀를 진행한다. 아직 Phase 완료로 기록하지 않는다.
