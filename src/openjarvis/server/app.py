@@ -337,9 +337,13 @@ def create_app(
     from openjarvis.security.personal import ApprovalExecutionRegistry
 
     app.state.approval_execution_registry = ApprovalExecutionRegistry()
+    from openjarvis.security.mcp_catalog import MCPDiscoveryCatalog
+
+    app.state.mcp_discovery_catalog = MCPDiscoveryCatalog()
     if emergency_stop is not None and approval_manager is not None:
         emergency_stop.on_stop(approval_manager.revoke_all)
         emergency_stop.on_stop(app.state.approval_execution_registry.discard_all)
+        emergency_stop.on_stop(app.state.mcp_discovery_catalog.clear)
     # The primary desktop chat agent is created before the FastAPI app, while
     # the continuation registry is app-owned.  Complete that wiring here so
     # the normal /v1/chat/completions path has the exact same approval boundary
