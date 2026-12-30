@@ -3934,8 +3934,15 @@ async fn native_confirm_approval(
     if action.is_empty() || reason.trim().is_empty() || expires <= 0 {
         return Err("Approval request is incomplete or expired".into());
     }
+    let external_transfer = if action == "mcp_call" {
+        "MCP tool name and reviewed JSON arguments will be sent to the target server"
+    } else if action == "mcp_discover" {
+        "MCP initialization and tool listing will contact the target server"
+    } else {
+        "not declared"
+    };
     let message = format!(
-        "Agent/Tool action: {action}\nPurpose: {reason}\nTarget: {}\nRisk: confirmation-required\nExternal transfer: not declared\nExpires in: {expires}s\n\nApprove this exact server-validated request?",
+        "Agent/Tool action: {action}\nPurpose: {reason}\nTarget: {}\nRisk: confirmation-required\nExternal transfer: {external_transfer}\nExpires in: {expires}s\n\nApprove this exact server-validated request?",
         if target.is_empty() { "not specified" } else { target }
     );
     let (sender, receiver) = tokio::sync::oneshot::channel();
