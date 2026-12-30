@@ -575,3 +575,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - `jarvis agents run` 및 별도 scheduler가 사용하는 SystemBuilder는 보호 서버의 정책 주입 경로와 달랐다. 보호 모드에서는 HTTP 도구 별칭의 원본 구현에 보호 상태를 적용하고 WebSearchTool에 앱 보안 정책을 주입한다. 헤드리스 승인 continuation이 없는 검색은 승인 전 기본 거부하며, 아웃바운드 정책이 없으면 검색 도구를 실행 목록에서 제외한다. 두 ToolExecutor에 승인 관리자와 Emergency Stop을 연결했다.
 - SystemBuilder의 외부 HTTP MCP 전송에는 보호 정책과 `allow_external=False`를 주입한다. 정책 자체가 없으면 클라이언트 생성 전 거부한다. 명시적으로 보안을 끈 임베디드 빌더 계약은 유지한다. 대상 회귀를 추가했으며 Windows pytest·Ruff는 아직 확인 전이다.
 - MCP 승인 Native Confirmation에 서버로 도구 이름과 JSON 인자가 전송된다는 사실을 표시하고, 목록 조회도 외부 서버 접촉으로 설명한다. 승인 직전 설정·권한·catalog를 한 번 더 검사하고 설정의 include/exclude 필터를 등록 단계에도 적용한다. Windows GUI·Rust 검증은 대기 중이다.
+
+- Windows 대상 CLI/MCP 회귀 첫 실행은 31건 통과·1건 실패(하위 테스트 2건 통과)였다. 실패는 승인 없는 `tools/call`의 기존 기본 거부 메시지보다 새 인자 검증이 먼저 실행된 순서 회귀였다. 등록되지 않은 호출은 먼저 `method_requires_approval`로 거부하고, Rustfmt가 지적한 3곳의 형식을 수정했다. Ruff 및 Cargo 오프라인 검사는 첫 실행에서 통과했으며 수정 후 Windows 전체 재검증은 대기 중이다.
