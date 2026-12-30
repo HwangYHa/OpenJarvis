@@ -135,6 +135,53 @@ def test_unlisted_tool_and_invalid_arguments_never_connect(approved_app):
     transport.assert_not_called()
 
 
+
+@pytest.mark.parametrize("decision", ["deny", "cancel"])
+def test_rejected_call_never_connects(approved_app, decision):
+    http, _, _, client, transport = approved_app
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    approval_id = pending.json()["approval_id"]
+    assert http.post(
+        f"/v1/security/approvals/{approval_id}/{decision}",
+        headers=HEADERS,
+    ).status_code == 200
+    assert http.post(
+        f"/v1/security/approvals/{approval_id}/approve",
+        headers=HEADERS,
+    ).status_code == 409
+    transport.assert_not_called()
+    client.assert_not_called()
+
+
+def test_removed_live_tool_never_calls(approved_app):
+    http, _, _, client, transport = approved_app
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    client.return_value.list_tools.return_value = []
+    result = http.post(
+        f"/v1/security/approvals/{pending.json()['approval_id']}/approve",
+        headers=HEADERS,
+    )
+    assert result.status_code == 409
+    transport.return_value.permit_tool_call_once.assert_not_called()
+    client.return_value.call_tool.assert_not_called()
+    client.return_value.close.assert_called_once()
+
+
+def test_mcp_tool_error_does_not_leak_result(approved_app):
+    http, _, _, client, _ = approved_app
+    client.return_value.call_tool.return_value = {
+        "isError": True, "content": [{"text": "private error"}],
+    }
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    result = http.post(
+        f"/v1/security/approvals/{pending.json()['approval_id']}/approve",
+        headers=HEADERS,
+    )
+    assert result.status_code == 200
+    assert result.json()["status"] == "failed"
+    assert "private error" not in str(result.json())
+
+
 def test_transport_consumes_exact_call_grant_before_post():
     policy = MagicMock()
     policy.request.return_value = MagicMock(
