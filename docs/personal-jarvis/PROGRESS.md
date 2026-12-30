@@ -492,3 +492,9 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - 앱 소유 메모리 catalog는 승인된 `tools/list` 성공 후 도구 이름과 최상위 입력 필드 이름·타입·필수 여부만 5분간 보관한다. 설명·기본값·토큰·요청 인자·응답 본문은 보관하지 않는다. 신뢰된 Desktop 세션의 `GET /v1/security/approvals/mcp/{server_name}/tools`만 읽고, 사용자·현재 서버 설정 지문·`mcp:connect`·Emergency Stop을 다시 확인한다.
 - 승인 전·다른 사용자·설정 토큰 변경·TTL 만료·거절 시 빈 목록, 원본 비밀 제거 및 `tools/call` 0건 회귀를 추가했다. 로컬에서 catalog Python 문법 검사와 단독 smoke 통과. Windows 전체 대상 pytest·Ruff 및 Desktop UI 표시는 확인 대기 중이다. 도구 실행은 계속 기본 거부다.
+
+### Phase 2.3.3 승인된 MCP 도구 목록의 Desktop 표시 (2026-12-30 KST)
+
+- MCP catalog Windows 회귀 16건·하위 테스트 2건, Ruff 통과 및 작업 트리 깨끗함(사용자 실행 결과).
+- 전용 승인 창의 Rust IPC에 MCP 도구 메타데이터 GET을 추가하고 서버 이름만 전달한다. 승인된 서버별 도구 이름과 필드 이름·타입·필수 여부를 표시하며, 조회는 창 전용 신뢰 세션을 사용한다. 승인 완료 후 다시 읽고 30초 간격으로 갱신하여 만료된 메타데이터를 화면에서 제거한다. 도구 실행 버튼·호출 인자 전송은 추가하지 않았다.
+- Windows Vitest·TypeScript/Vite 빌드·Rustfmt/Cargo 오프라인 검사 및 실제 GUI 표시 확인 대기 중이다.
