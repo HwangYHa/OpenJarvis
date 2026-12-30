@@ -161,6 +161,35 @@ def test_future_approved_mcp_uses_pinned_transport_without_proxy():
     raw_post.assert_not_called()
 
 
+@pytest.mark.parametrize("method", ["tools/call", "resources/read", "ping"])
+def test_approved_mcp_discovery_does_not_authorize_other_methods(method):
+    from openjarvis.mcp.transport import StreamableHTTPTransport
+
+    audit = MagicMock()
+    policy = OutboundNetworkPolicy(
+        search_allowlist=["mcp.example"], audit_logger=audit
+    )
+    transport = StreamableHTTPTransport(
+        "https://mcp.example/api/mcp", network_policy=policy,
+        allow_external=True, configured_host="mcp.example",
+    )
+    with (
+        patch.object(policy, "request") as outbound,
+        patch.object(transport._client, "post") as raw_post,
+    ):
+        with pytest.raises(PolicyDenied, match="separate approval"):
+            transport.send(MCPRequest(method=method, id=1))
+    outbound.assert_not_called()
+    raw_post.assert_not_called()
+    audit.log.assert_called_once()
+    detail = json.loads(audit.log.call_args.args[0].content_preview)
+    assert detail == {
+        "source": "mcp.transport",
+        "capability": "mcp:execute",
+        "reason": "method_requires_approval",
+    }
+
+
 def test_future_approved_mcp_blocks_private_dns_before_post():
     from openjarvis.mcp.transport import StreamableHTTPTransport
 
