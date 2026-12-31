@@ -140,6 +140,21 @@ class TestSetupSecurityEnabled:
         with pytest.raises(RuntimeError, match="Capability policy initialization"):
             setup_security(cfg, _make_mock_engine(), EventBus())
 
+    @pytest.mark.parametrize("profile", ["", "personal", "shared", "server"])
+    def test_enabled_security_fails_closed_without_audit_logger(
+        self, monkeypatch, profile
+    ) -> None:
+        cfg = _make_config()
+        cfg.security.profile = profile
+
+        def _broken_audit(*args, **kwargs):
+            raise OSError("private audit path")
+
+        monkeypatch.setattr("openjarvis.security.audit.AuditLogger", _broken_audit)
+
+        with pytest.raises(RuntimeError, match="Audit logger initialization failed"):
+            setup_security(cfg, _make_mock_engine(), EventBus())
+
     @pytest.mark.parametrize("profile", ["shared", "server"])
     def test_server_rate_limiter_fails_closed_when_initialization_fails(
         self, monkeypatch, profile
