@@ -155,6 +155,24 @@ class TestShellExecTool:
         assert not marker.exists()
         job_class.return_value.close.assert_called_once()
 
+    @pytest.mark.skipif(os.name != "nt", reason="requires Windows Job Objects")
+    def test_windows_resume_failure_never_runs_command(self, tmp_path):
+        marker = tmp_path / "not-resumed.txt"
+        command = _python_cmd(
+            f"from pathlib import Path; Path({str(marker)!r}).write_text('bad')"
+        )
+        with patch(
+            "openjarvis.security.windows_job.WindowsProcessJob"
+        ) as job_class:
+            job_class.return_value.resume.side_effect = OSError(
+                "Thread resume unavailable"
+            )
+            result = ShellExecTool().execute(command=command)
+        assert result.success is False
+        assert not marker.exists()
+        job_class.return_value.assign.assert_called_once()
+        job_class.return_value.close.assert_called_once()
+
     def test_timeout_capped_at_max(self):
         tool = ShellExecTool()
         result = tool.execute(command="echo ok", timeout=999)
