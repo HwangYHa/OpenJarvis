@@ -32,6 +32,7 @@ def approved_app():
     state.capability_policy = MagicMock()
     state.capability_policy.check.return_value = True
     state.emergency_stop = MagicMock()
+    state.audit_logger = MagicMock()
     state.approval_ui_sessions = MagicMock()
     state.approval_ui_sessions.authorize.return_value = "desktop"
     config = SimpleNamespace(
@@ -94,6 +95,22 @@ def test_approved_call_is_exactly_once(approved_app):
     ).status_code == 409
     assert client.return_value.call_tool.call_count == 1
     state.outbound_network_policy.request.assert_not_called()
+
+
+def test_missing_audit_logger_keeps_approval_pending_without_call(approved_app):
+    http, state, _, client, transport = approved_app
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    assert pending.status_code == 202
+    approval_id = pending.json()["approval_id"]
+    state.audit_logger = None
+
+    result = http.post(
+        f"/v1/security/approvals/{approval_id}/approve", headers=HEADERS,
+    )
+    assert result.status_code == 503
+    assert state.approval_manager.is_pending(approval_id)
+    client.assert_not_called()
+    transport.assert_not_called()
 
 
 def test_audit_preflight_failure_keeps_approval_pending_without_call(approved_app):
