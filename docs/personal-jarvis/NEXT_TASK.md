@@ -270,3 +270,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 추가: `jarvis ask --agent`의 독립 도구·MCP 생성에서 보호 정책 누락을 찾아 기본 거부·정책 주입을 추가했다. Windows에서 `tests/security/test_ask_outbound_boundary.py` 및 기존 CLI ask 회귀와 Ruff를 확인한다. 이후 독립 Connector/OAuth 호출과 검색 SDK 추가 진입점을 조사한다.
 
 2026-12-31 추가: `jarvis chat`의 직접 등록 도구·MCP 로더에도 보호 정책을 주입하고 외부 전송을 기본 거부했다. Windows의 `tests/cli/test_chat_cmd.py`, `tests/cli/test_ask_agent.py`, 신규 ask·SystemBuilder 보안 회귀 및 Ruff 확인 후 남은 Connector/OAuth 호출을 이어간다.
+
+2026-12-31 추가: Deep Research CLI의 토큰 기반 Connector 직접 연결·동기화 우회를 보호 모드에서 기본 거부했다. Windows에서 `tests/security/test_deep_research_cli_boundary.py`, `tests/cli/test_deep_research_setup.py` 및 Ruff를 확인한다. 남은 Connector 직접 호출 진입점과 전체 보호 경로 확대 회귀를 이어간다.
