@@ -106,15 +106,23 @@ class AuditLogger:
     @_db_locked
     def log(self, event: SecurityEvent) -> None:
         """Insert a security event into the audit log with Merkle hash chain."""
+        sensitive = event.event_type in {
+            SecurityEventType.SECRET_DETECTED,
+            SecurityEventType.PII_DETECTED,
+        }
+        preview = (
+            "[REDACTED]" if sensitive and event.content_preview
+            else event.content_preview
+        )
         findings_json = json.dumps(
             [
                 {
                     "pattern_name": f.pattern_name,
-                    "matched_text": f.matched_text,
+                    "matched_text": "" if sensitive else f.matched_text,
                     "threat_level": f.threat_level.value,
                     "start": f.start,
                     "end": f.end,
-                    "description": f.description,
+                    "description": "" if sensitive else f.description,
                 }
                 for f in event.findings
             ]
@@ -128,7 +136,7 @@ class AuditLogger:
             prev_hash = self.tail_hash()
             hash_input = (
                 f"{prev_hash}|{event.timestamp}|{event.event_type.value}"
-                f"|{findings_json}|{event.content_preview}|{event.action_taken}"
+                f"|{findings_json}|{preview}|{event.action_taken}"
             )
             row_hash = hashlib.sha256(hash_input.encode()).hexdigest()
 
@@ -143,7 +151,7 @@ class AuditLogger:
                     event.timestamp,
                     event.event_type.value,
                     findings_json,
-                    event.content_preview,
+                    preview,
                     event.action_taken,
                     row_hash,
                     prev_hash,
