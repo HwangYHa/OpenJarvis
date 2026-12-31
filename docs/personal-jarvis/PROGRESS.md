@@ -639,3 +639,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 Windows Job 회귀 첫 실행: 19 통과·8 실패, Ruff 통과. Python을 호출하는 명령들이 종료 코드 9009로 실패해, stdin을 통한 Python 부트스트랩 방식이 기존 shell 명령 계약을 깨는 것을 확인했다(사용자 Windows 결과). Windows 셸 자체를 `CREATE_SUSPENDED`로 시작하고 Job 할당 후 단일 기본 스레드를 재개하도록 변경했다. 재개 실패 기본 거부 회귀를 추가했다. Linux AST 구문 확인 통과, Windows 재검증 전이다. 수정 결과를 확인하기 전까지 보호 shell 경계를 합격으로 표시하지 않는다.
 
 2027-01-01 Windows Job 재실행 결과: 사용자 Windows에서 shell 전체 pytest 20 통과·8 실패, Ruff 통과, 작업 트리 깨끗함. 8건이 모두 Python 명령의 9009 종료로 동일해 Job 자손 종료 계약은 아직 검증되지 않았다. `get_python_executable()`의 Windows 우선순위를 `python`으로 변경하고 해당 유닛 테스트를 추가했다. shell 회귀의 `_python_cmd`는 경로 탐색 대신 pytest 실행 중인 `sys.executable`을 사용한다. Windows 재검증 전이며 원인은 가설이다.
+
+2027-01-01 Windows Job Python 실행 재검증 완료: 사용자 Windows에서 `tests/core/test_utils.py` 및 `tests/tools/test_shell_exec.py` 46 통과·2 건너뜀, Ruff 통과, 작업 트리 깨끗함. `sys.executable`로 실행한 테스트에서 Windows Job 정상 종료·타임아웃 뒤 자손 정리와 할당/재개 실패 기본 거부 회귀가 통과했다. 이 결과는 `shell_exec` 경로에 한정된다. 별도 `subprocess_sandbox`는 아직 POSIX `os.setsid`/`killpg`에 의존하며 Windows 종료 계약 확인이 남았다.
