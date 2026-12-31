@@ -74,6 +74,8 @@ def test_builder_nested_skill_cannot_fall_back_to_default_identity(
             capability_policy=policy,
             rate_limiter=None,
             audit_logger=None,
+            approvals=None,
+            emergency_stop=None,
         ),
     )
     monkeypatch.setattr("openjarvis.skills.manager.SkillManager", _PipelineSkillManager)
