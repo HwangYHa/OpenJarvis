@@ -145,6 +145,10 @@ def _run_windows_sandbox(
                 try:
                     job.terminate()
                 except OSError:
+                    pass
+                # Assignment may have failed: the suspended shell is then
+                # outside the Job and must be killed through its own handle.
+                if proc.poll() is None:
                     proc.kill()
                 proc.wait(timeout=5)
             job.close()
