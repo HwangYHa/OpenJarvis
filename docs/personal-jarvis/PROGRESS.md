@@ -631,3 +631,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 Desktop MCP 검증 준비: 완료 감사 실패 회귀 Windows pytest 23건·Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 격리 Desktop lifecycle 스크립트에 opt-in `-McpServerUrl`/`-McpToolName`을 추가했다. 명시한 깨끗한 HTTPS URL을 격리 MCP 설정에 쓰고 Desktop 사용자에게 해당 호스트 연결과 한 도구 실행 권한만 준다. 기본 harness 설정은 유지한다. 외부 서버의 안전성과 실제 GUI 승인/거절/재실행 결과는 검증하지 않았으며, Windows PowerShell 구문 확인과 테스트용 서버 확보가 남았다.
 
 2026-12-31 Desktop MCP harness 구문 수정: 최초 Windows Parser에서 예상 외 `)`·`}` 세 건이 나왔고 287줄이 변경되는 잘못된 치환을 확인했다(사용자 실행 결과). 마지막 정상 원본에서 옵션 부분만 다시 구성해 변경량을 45줄로 줄였다. 새 커밋의 Windows Parser 재확인 전이므로 MCP GUI 테스트를 아직 진행하지 않는다.
+
+2026-12-31 Desktop MCP harness 재검증: 사용자의 Windows PowerShell Parser 오류 0건, 기존 lifecycle `-SelfTest` 통과, 작업 트리 깨끗함. opt-in `-McpServerUrl`/`-McpToolName` 분기는 아직 실제 실행되지 않았다. 테스트 전용 공개 HTTPS MCP 서버가 설정되지 않아 Desktop GUI 승인 E2E 합격은 보류한다.
