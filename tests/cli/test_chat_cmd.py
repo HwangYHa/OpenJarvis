@@ -356,6 +356,7 @@ class TestChatAgents:
         engine.generate.return_value = {"content": "Blue."}
         config = JarvisConfig()
         config.intelligence.default_model = "test-model"
+        config.security.local_only_models.append("test-model")
         config.memory.enabled = True
         config.memory.facts_path = str(facts_path)
         config.agent.context_from_memory = True
@@ -390,6 +391,7 @@ class TestChatAgents:
         engine.generate.return_value = {"content": "Tea."}
         config = JarvisConfig()
         config.intelligence.default_model = "test-model"
+        config.security.local_only_models.append("test-model")
         config.memory.enabled = True
         config.memory.facts_path = str(facts_path)
         config.agent.context_from_memory = True
@@ -430,6 +432,7 @@ class TestChatAgents:
         engine.generate.return_value = {"content": "Still working."}
         config = JarvisConfig()
         config.intelligence.default_model = "test-model"
+        config.security.local_only_models.append("test-model")
         config.memory.enabled = True
         config.agent.context_from_memory = True
 
@@ -661,8 +664,10 @@ class TestChatAgents:
         engine.engine_id = "mock"
         config = JarvisConfig()
         config.intelligence.default_model = "test-model"
+        config.security.local_only_models.append("test-model")
         config.agent.tools = "dangerous_chat"
         config.agent.max_turns = 3
+        config.security.capabilities.default_deny = False
 
         AgentRegistry.register_value("tool_chat_agent", _ToolChatAgent)
         ToolRegistry.register_value("dangerous_chat", _DangerousChatTool)
