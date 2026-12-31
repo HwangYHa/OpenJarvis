@@ -82,7 +82,10 @@ class TestAskModelResolution:
         """When no -m flag, uses config.intelligence.default_model."""
         engine = _mock_engine()
         patches = _patch_engine(engine)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with (
+            patches[0], patches[1], patches[2], patches[3], patches[4], patches[5],
+            mock.patch.object(_ask_mod, "load_config", return_value=_router_config()),
+        ):
             result = CliRunner().invoke(cli, ["ask", "Hello"])
         assert result.exit_code == 0
         assert "Hello!" in result.output
@@ -91,7 +94,10 @@ class TestAskModelResolution:
         """The -m flag directly selects a model, bypassing fallback chain."""
         engine = _mock_engine()
         patches = _patch_engine(engine)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with (
+            patches[0], patches[1], patches[2], patches[3], patches[4], patches[5],
+            mock.patch.object(_ask_mod, "load_config", return_value=_router_config()),
+        ):
             result = CliRunner().invoke(
                 cli,
                 ["ask", "-m", "test-model", "Hello"],
