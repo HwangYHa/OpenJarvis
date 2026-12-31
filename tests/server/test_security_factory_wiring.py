@@ -633,3 +633,25 @@ def test_factory_wires_web_search_hidden_behind_custom_spec() -> None:
         pending = wrapped.execute(query="private query")
     assert pending.metadata["pending"] is True
     outbound.assert_not_called()
+
+
+def test_factory_marks_prebuilt_digest_as_managed_sync_only() -> None:
+    from unittest.mock import patch
+
+    from openjarvis.agents.orchestrator import OrchestratorAgent
+    from openjarvis.security.personal import OutboundNetworkPolicy
+    from openjarvis.tools.digest_collect import DigestCollectTool
+
+    tool = DigestCollectTool()
+    agent = OrchestratorAgent(MagicMock(), "model", tools=[tool])
+    policy = OutboundNetworkPolicy()
+    create_app(
+        MagicMock(), "model", agent=agent, config=_config(),
+        security_context=SecurityContext(engine=MagicMock(), network_policy=policy),
+    )
+    assert tool._protected_runtime is True
+    with patch("openjarvis.core.registry.ConnectorRegistry.get") as get:
+        result = tool.execute(sources=["gmail"])
+    get.assert_not_called()
+    assert result.metadata["sources_ok"] == []
+    assert len(result.metadata["sources_failed"]) == 1
