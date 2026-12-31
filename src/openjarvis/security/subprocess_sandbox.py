@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import locale
 import logging
 import os
 import signal
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
@@ -71,6 +73,65 @@ def kill_process_tree(pid: int) -> None:
         logger.debug("Failed to kill process %d: %s", pid, exc)
 
 
+def _run_windows_sandbox(
+    command: str,
+    timeout: float,
+    cwd: str | None,
+    env: Dict[str, str],
+    max_output_bytes: int,
+) -> SandboxResult:
+    """Assign the suspended shell to a kill-on-close Job before execution."""
+    from openjarvis.security.windows_job import WindowsProcessJob
+
+    result = SandboxResult()
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        job = WindowsProcessJob()
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                command,
+                shell=True,  # nosec B602 -- caller explicitly supplies a shell command
+                stdout=stdout_file,
+                stderr=stderr_file,
+                env=env,
+                cwd=cwd,
+                creationflags=0x00000004,  # CREATE_SUSPENDED
+            )
+            job.assign(proc.pid)
+            job.resume(proc.pid)
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                job.terminate()
+                proc.wait(timeout=5)
+                result.timed_out = True
+                result.killed = True
+                result.returncode = -1
+                result.stdout = "(timed out)"
+                return result
+
+            result.returncode = proc.returncode
+            # Close the job before reading: descendants cannot keep output alive.
+            job.close()
+            encoding = locale.getpreferredencoding(False)
+            for stream, field in ((stdout_file, "stdout"), (stderr_file, "stderr")):
+                stream.seek(0)
+                setattr(
+                    result,
+                    field,
+                    stream.read(max_output_bytes).decode(encoding, errors="replace"),
+                )
+            return result
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    job.terminate()
+                except OSError:
+                    proc.kill()
+                proc.wait(timeout=5)
+            job.close()
+
+
 def run_sandboxed(
     command: str,
     *,
@@ -90,6 +151,17 @@ def run_sandboxed(
     """
     env = build_safe_env(passthrough=env_passthrough, extra=env_extra)
     cwd = working_dir if working_dir and os.path.isdir(working_dir) else None
+    if os.name == "nt":
+        # cmd.exe and its descendants must enter the Job before they run.
+        env.update(
+            (key, value)
+            for key in ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+            if (value := os.environ.get(key)) is not None and key not in env
+        )
+        try:
+            return _run_windows_sandbox(command, timeout, cwd, env, max_output_bytes)
+        except OSError as exc:
+            return SandboxResult(stderr=f"Execution error: {exc}")
 
     result = SandboxResult()
     try:
