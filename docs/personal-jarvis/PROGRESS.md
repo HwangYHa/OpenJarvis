@@ -584,3 +584,7 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - `jarvis ask --agent`는 SystemBuilder를 통하지 않고 로컬 도구와 MCP 서버를 직접 생성했다. 보호 설정에서는 검색·HTTP 도구의 원본 구현에 같은 정책을 적용하고, 신뢰 Desktop continuation이 없는 검색 실행은 기본 거부한다. 앱 아웃바운드 정책이 없을 때 검색 도구와 외부 MCP 로더를 건너뛰며, 정책이 있을 때 MCP에는 `allow_external=False`를 주입한다. 명시적으로 보안을 끈 실행의 기존 계약은 유지한다.
 - 대상 회귀를 추가했으며 Windows 테스트·Ruff는 확인 대기 중이다. 나머지 Connector/OAuth의 독립 호출과 전체 확대 회귀를 계속 점검한다.
+
+### Phase 2.3.3 jarvis chat 직접 MCP 로더 경계 (2026-12-31 KST)
+
+- 대화형 CLI는 직접 등록 도구와 MCP 로더를 사용하므로 보호 설정에서 앱 보안 정책을 도구 원본과 MCP 로더에 주입한다. 아웃바운드 정책이 없으면 MCP 로더 실행 전 기본 거부하고, 정책이 있어도 HTTP MCP 외부 전송은 `allow_external=False`로 제한한다. 기존 chat MCP 테스트는 정책 인자 전달과 기본 거부 값을 검증하도록 갱신했다. Windows 대상 회귀·Ruff는 확인 대기 중이다.
