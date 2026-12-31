@@ -314,3 +314,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 Windows Job 후속: 사용자 Windows 46 통과·2 건너뜀, Ruff 통과로 `shell_exec` 대상 회귀를 확인했다. 다음에는 `src/openjarvis/security/subprocess_sandbox.py`의 Windows `preexec_fn=os.setsid`와 `kill_process_tree` 의존 경로 및 호출자를 조사하고, 기존 Job 객체 재사용 가능성을 평가한다. Windows 자손 정리 테스트를 추가한 뒤 대상 회귀를 실행한다. Desktop MCP 승인 GUI E2E는 테스트 전용 공개 HTTPS 서버 확보 전까지 보류한다.
 
 2027-01-01 Windows sandbox 검증: Windows에서 `tests/security/test_subprocess_sandbox.py`와 `tests/tools/test_shell_exec.py` 대상 pytest, `src/openjarvis/security/subprocess_sandbox.py` 및 테스트 Ruff를 실행한다. 특히 Windows 정상 종료·타임아웃 뒤 자손의 지연 파일 쓰기 0건, Job 할당 실패 시 명령 실행 0건을 확인한다. 통과하면 나머지 스킬 실행 호출자의 프로세스 경계를 조사한다.
+
+2027-01-01 Windows sandbox 재검증: 첫 실행 40 통과·2 실패와 Ruff import 1건을 수정했다. Windows에서 `tests/security/test_subprocess_sandbox.py` 및 `tests/tools/test_shell_exec.py` 전체를 다시 실행하고 `subprocess_sandbox.py`/테스트 Ruff를 확인한다. Job 할당 실패가 시간 초과 없이 명령 실행 0건으로 반환하는지 우선 검증한다.
