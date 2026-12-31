@@ -439,7 +439,11 @@ try {
             $McpServerUrl -match '[\\\r\n\t]') {
             throw "Provide a clean public HTTPS MCP URL without credentials or query."
         }
-        if ($McpToolName -cnotmatch '^[A-Za-z0-9_.-]{1,128}    if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) {
+        if ($McpToolName -cnotmatch '^[A-Za-z0-9_.-]{1,128}$') {
+            throw "Provide one exact MCP tool name with -McpToolName."
+        }
+    }
+    if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) {
         throw "Desktop executable not found: $desktopExe. Build it before running the lifecycle harness."
     }
     Assert-NoActiveLifecycleBackend
@@ -479,7 +483,7 @@ try {
         $mcpServers = @([ordered]@{ name = "phase233_test"; url = $McpServerUrl }) |
             ConvertTo-Json -Depth 5
         Write-Utf8NoBom -Path (Join-Path $runRoot "Config\mcp-servers.json") -Content $mcpServers
-        $mcpConfig = '[tools.mcp]`nenabled = true`nservers = "mcp-servers.json"'
+        $mcpConfig = "[tools.mcp]`nenabled = true`nservers = `"mcp-servers.json`""
     }
     $capabilityPolicy = [ordered]@{
         agents = @(
