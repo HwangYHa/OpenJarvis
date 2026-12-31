@@ -20,7 +20,7 @@ from openjarvis.connectors.embeddings import default_embedder
 from openjarvis.connectors.pipeline import IngestionPipeline
 from openjarvis.connectors.store import KnowledgeStore
 from openjarvis.connectors.sync_engine import SyncEngine
-from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.core.config import DEFAULT_CONFIG_DIR, load_config
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -250,6 +250,8 @@ def ingest_sources(
     store: KnowledgeStore,
     *,
     state_db: str = "",
+    protected: bool = False,
+    network_policy: Any = None,
 ) -> int:
     """Connect and ingest all sources into the KnowledgeStore.
 
@@ -261,7 +263,20 @@ def ingest_sources(
 
     Returns total chunks indexed across all sources.
     """
-    pipeline = IngestionPipeline(store, embedder=default_embedder())
+    if protected:
+        from openjarvis.security.personal import PolicyDenied
+
+        if network_policy is None:
+            raise PolicyDenied("Protected ingestion requires outbound policy")
+        if any(src["connector_id"] not in {
+            "apple_notes", "imessage", "obsidian",
+        } for src in sources):
+            raise PolicyDenied("Remote source ingestion requires approval")
+    embedder = (
+        default_embedder(network_policy=network_policy)
+        if protected else default_embedder()
+    )
+    pipeline = IngestionPipeline(store, embedder=embedder)
     engine = SyncEngine(pipeline, state_db=state_db)
     total = 0
     for src in sources:
@@ -381,13 +396,20 @@ def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
     """Auto-detect local data sources, ingest, and launch Deep Research chat."""
     console = Console()
     console.print("\n[bold]Deep Research Setup[/bold]\n")
+    config = load_config()
+    protected = config.security.enabled
+    network_policy = None
+    if protected:
+        from openjarvis.security.personal import OutboundNetworkPolicy
+
+        network_policy = OutboundNetworkPolicy.from_config(config.security)
 
     # 1. Detect local sources
     vault_path = Path(obsidian_vault) if obsidian_vault else None
     local_sources = detect_local_sources(obsidian_vault_path=vault_path)
 
     # 2. Detect already-connected token sources
-    token_sources = detect_token_sources()
+    token_sources = [] if protected else detect_token_sources()
 
     all_sources = local_sources + token_sources
 
@@ -405,7 +427,7 @@ def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
         console.print()
 
     # 4. Offer to connect new token sources
-    newly_connected = _prompt_connect_sources(console)
+    newly_connected = [] if protected else _prompt_connect_sources(console)
     all_sources.extend(newly_connected)
 
     if not all_sources:
@@ -424,7 +446,10 @@ def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     store = KnowledgeStore(str(db_path))
 
-    embedder = default_embedder()
+    embedder = (
+        default_embedder(network_policy=network_policy)
+        if protected else default_embedder()
+    )
     if embedder is None:
         console.print(
             "[yellow]No embedding model reachable — indexing lexical-only "
@@ -435,6 +460,12 @@ def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
     console.print("\n[bold]Ingesting...[/bold]")
     for src in all_sources:
         try:
+            if protected and src["connector_id"] not in {
+                "apple_notes", "imessage", "obsidian",
+            }:
+                from openjarvis.security.personal import PolicyDenied
+
+                raise PolicyDenied("Remote source ingestion requires approval")
             connector = _instantiate_connector(
                 src["connector_id"],
                 src["config"],
