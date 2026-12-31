@@ -65,6 +65,7 @@ def _test_config():
     # Route tests exercise the injected engine directly. Factory-level
     # config-derived security is covered separately.
     cfg.security.enabled = False
+    cfg.security.local_only = False
     return cfg
 
 
@@ -908,6 +909,7 @@ def _identity_config():
     cfg = JarvisConfig()
     cfg.agent.default_system_prompt = "You are OpenJarvis."
     cfg.analytics.enabled = False
+    cfg.security.local_only = False
     return cfg
 
 
@@ -1814,6 +1816,7 @@ def _traces_enabled_config(tmp_path):
     cfg.traces.enabled = True
     cfg.traces.db_path = str(tmp_path / "traces.db")
     cfg.analytics.enabled = False
+    cfg.security.local_only = False
     return cfg
 
 
