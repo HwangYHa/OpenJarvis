@@ -473,30 +473,38 @@ try {
     $workspacePath = (Join-Path $runRoot "Workspace").Replace("\", "/")
     $capabilityPolicyPath = (Join-Path $runRoot "Config\capabilities.json").Replace("\", "/")
     $mcpConfig = ""
-    $agents = @(
-        [ordered]@{
-            agent_id = "orchestrator"
-            grants = @([ordered]@{ capability = "file:write"; pattern = "file_write" })
-            deny = @()
-        }
-    )
+    $desktopGrants = @()
     if ($McpServerUrl) {
         $mcpHost = $mcpUri.DnsSafeHost.ToLowerInvariant()
-        $agents += [ordered]@{
-            agent_id = "desktop"
-            grants = @(
-                [ordered]@{ capability = "mcp:connect"; pattern = $mcpHost }
-                [ordered]@{ capability = "mcp:execute"; pattern = "$mcpHost/$McpToolName" }
-            )
-            deny = @()
-        }
+        $desktopGrants = @(
+            [ordered]@{ capability = "mcp:connect"; pattern = $mcpHost }
+            [ordered]@{ capability = "mcp:execute"; pattern = "$mcpHost/$McpToolName" }
+        )
         $mcpServers = ConvertTo-Json -InputObject @(
             [ordered]@{ name = "phase233_test"; url = $McpServerUrl }
         ) -Depth 5
         Write-Utf8NoBom -Path (Join-Path $runRoot "Config\mcp-servers.json") -Content $mcpServers
         $mcpConfig = "[tools.mcp]`nenabled = true`nservers = `"mcp-servers.json`""
     }
-    $capabilityPolicy = [ordered]@{ agents = $agents } | ConvertTo-Json -Depth 5
+    $capabilityPolicy = [ordered]@{
+        agents = @(
+            [ordered]@{
+                agent_id = "orchestrator"
+                grants = @(
+                    [ordered]@{ capability = "file:write"; pattern = "file_write" }
+                )
+                deny = @()
+            }
+        )
+    }
+    if ($McpServerUrl) {
+        $capabilityPolicy.agents += [ordered]@{
+            agent_id = "desktop"
+            grants = $desktopGrants
+            deny = @()
+        }
+    }
+    $capabilityPolicy = $capabilityPolicy | ConvertTo-Json -Depth 5
     Write-Utf8NoBom -Path (Join-Path $runRoot "Config\inference.json") -Content $inferenceConfig
     Write-Utf8NoBom -Path (Join-Path $runRoot "Config\capabilities.json") -Content $capabilityPolicy
     Write-Utf8NoBom -Path (Join-Path $runRoot "Config\config.toml") -Content @"
@@ -617,254 +625,6 @@ policy_path = "$capabilityPolicyPath"
             Write-Host "MCP: In the Security approvals window, select phase233_test, review tools, then request $McpToolName with test-only JSON arguments." -ForegroundColor Cyan
             Write-Host "Check Approve, Deny/Cancel, and replay with separate requests. The harness does not assert the remote call or count clicks."
         }
-        Write-Host "The Desktop remains open until you press Enter."
-        $null = Read-Host
-        Add-Check "interactive_approval_window_held" $true "Desktop was held for direct user approval verification; user actions are not asserted by the harness."
-    }
-
-    # A new desktop process must negotiate a new in-memory session. No
-    # session material is read or written by the harness; the test-only marker
-    # only proves a second successful bootstrap after the first process ended.
-    $script:stage = "first_generation_shutdown"
-    $firstBootstrapRecordedAt = [int64]$bootstrapStatus.recorded_at_unix_ms
-    $firstShutdown = Stop-ManagedProcesses -Port $port
-    Stop-LogSubscriptions
-    Add-Check "first_generation_exited" ($firstShutdown.Remaining.Count -eq 0) "First Desktop and owned descendants exited. Remaining PIDs: $($firstShutdown.Remaining -join ', ')."
-    Add-Check "restart_port_released" $firstShutdown.PortReleased "Isolated port $port accepted a fresh bind before restart."
-
-    $script:stage = "desktop_restart"
-    Start-TestDesktop -StartInfo $psi
-    $restartDesktopPid = $script:desktopProcess.Id
-    $restartBackendPid = Wait-OwnedBackendHealth -Port $port
-    $script:result.generations["restart"] = [ordered]@{ desktop_pid = $restartDesktopPid; backend_pid = $restartBackendPid }
-    $newProcesses = $restartDesktopPid -ne $firstDesktopPid -and $restartBackendPid -ne $firstBackendPid
-    Add-Check "backend_restart_health" $newProcesses "HTTP 200 came from listener PID $restartBackendPid, a descendant of new Desktop PID $restartDesktopPid."
-
-    $script:stage = "restart_bootstrap"
-    $restartBootstrap = Wait-BootstrapMarker -Path $bootstrapStatusPath -DesktopPid $restartDesktopPid
-    if ($null -ne $restartBootstrap) {
-        $script:result.generations["restart"]["bootstrap_recorded_at_unix_ms"] = [int64]$restartBootstrap.recorded_at_unix_ms
-        $script:result.generations["restart"]["bootstrap_authenticated"] = $restartBootstrap.bootstrap_authenticated
-    }
-    $fresh = $null -ne $restartBootstrap -and [int64]$restartBootstrap.recorded_at_unix_ms -gt $firstBootstrapRecordedAt
-    Add-Check "restart_bootstrap_marker_fresh" $fresh "Restart marker was written by Desktop PID $restartDesktopPid later than the first marker."
-    $authenticated = $null -ne $restartBootstrap -and $restartBootstrap.bootstrap_authenticated -eq $true -and
-        (Test-ManagedAncestry -ProcessId $restartBackendPid -AncestorId ([int]$restartBootstrap.backend_launcher_pid))
-    Add-Check "trusted_session_reissued_after_restart" $authenticated "Restart marker must authenticate the launcher of listener PID $restartBackendPid."
-    if ($VerifyApprovalWindow) {
-        $script:stage = "restart_approval_window"
-        $restartWindowReady = Test-ApprovalWindowReady -DesktopPid $restartDesktopPid
-        Add-Check "restart_approval_window_opened" $restartWindowReady "Restart created a visible approval WebView with an authenticated list."
-    }
-    $script:result.success = $true
-}
-catch {
-    $script:result.errors += $_.Exception.Message
-    $script:result.failure_stage = $script:stage
-    $script:result.script_error_line = $_.InvocationInfo.ScriptLineNumber
-    $script:result.script_stack = $_.ScriptStackTrace
-    [Console]::Error.WriteLine($_.Exception.Message)
-}
-finally {
-    try {
-        if ($null -eq $script:desktopProcess) {
-            $script:result.checks["managed_process_cleanup"] = [ordered]@{
-                passed = $null
-                detail = "No Desktop was started by this harness."
-            }
-        }
-        else {
-            $shutdown = Stop-ManagedProcesses -Port $script:result.port
-            $clean = $shutdown.Remaining.Count -eq 0 -and $shutdown.PortReleased
-            $script:result.checks["managed_process_cleanup"] = [ordered]@{
-                passed = $clean
-                detail = "Remaining owned PIDs: $($shutdown.Remaining -join ', '). Test port released: $($shutdown.PortReleased)."
-            }
-            if (-not $clean) {
-                $script:result.success = $false
-                if ($null -eq $script:result.failure_stage) { $script:result.failure_stage = "cleanup" }
-            }
-        }
-    }
-    catch {
-        $script:result.success = $false
-        if ($null -eq $script:result.failure_stage) { $script:result.failure_stage = "cleanup" }
-        $script:result.remaining_process_ids = @($script:managedProcesses.Values |
-            Where-Object { -not $_.Process.HasExited } | ForEach-Object { $_.Process.Id })
-        $script:result.cleanup += "Cleanup failure: $($_.Exception.Message)"
-        $script:result.checks["managed_process_cleanup"] = [ordered]@{ passed = $false; detail = "Cleanup failure recorded." }
-    }
-    finally {
-        Stop-LogSubscriptions
-        Release-LifecycleLock
-        Write-Result
-    }
-    if (-not $KeepArtifacts -and $script:result.success) {
-        # Results are required evidence, therefore successful runs remain by default.
-    }
-}
-
-if (-not $script:result.success) { exit 1 }
-Write-Host "Desktop lifecycle harness passed. Results: $resultPath"
-) {
-            throw "Provide one exact MCP tool name with -McpToolName."
-        }
-    }
-    if (-not (Test-Path -LiteralPath $desktopExe -PathType Leaf)) {
-        throw "Desktop executable not found: $desktopExe. Build it before running the lifecycle harness."
-    }
-    Assert-NoActiveLifecycleBackend
-    Acquire-LifecycleLock
-    New-Item -ItemType Directory -Force -Path $lifecycleBase, $runRoot | Out-Null
-    foreach ($name in "Config", "Data", "Workspace", "Logs", "Results", "AppData", "LocalAppData", "Temp", "UserProfile", "WebView2") {
-        New-Item -ItemType Directory -Force -Path (Join-Path $runRoot $name) | Out-Null
-    }
-
-    try {
-        $ollamaVersion = Invoke-LoopbackJson "http://127.0.0.1:11434/api/version"
-        Add-Check "ollama_ready" ($null -ne $ollamaVersion) "Existing loopback Ollama responded."
-    }
-    catch {
-        Add-Check "ollama_ready" $false ("Existing Ollama was not reachable at 127.0.0.1:11434: " + $_.Exception.GetBaseException().Message)
-    }
-
-    $port = Get-FreeLoopbackPort
-    if ($port -eq 8000) { throw "Dynamic lifecycle port unexpectedly resolved to production port 8000." }
-    $script:result.port = $port
-
-    $inferenceConfig = [ordered]@{
-        kind = "ollama"
-        confirmed = $true
-        model = $Model
-    } | ConvertTo-Json
-    $workspacePath = (Join-Path $runRoot "Workspace").Replace("\", "/")
-    $capabilityPolicyPath = (Join-Path $runRoot "Config\capabilities.json").Replace("\", "/")
-    $capabilityPolicy = [ordered]@{
-        agents = @(
-            [ordered]@{
-                agent_id = "orchestrator"
-                grants = @(
-                    [ordered]@{ capability = "file:write"; pattern = "file_write" }
-                )
-                deny = @()
-            }
-        )
-    } | ConvertTo-Json -Depth 5
-    Write-Utf8NoBom -Path (Join-Path $runRoot "Config\inference.json") -Content $inferenceConfig
-    Write-Utf8NoBom -Path (Join-Path $runRoot "Config\capabilities.json") -Content $capabilityPolicy
-    Write-Utf8NoBom -Path (Join-Path $runRoot "Config\config.toml") -Content @"
-[server]
-host = "127.0.0.1"
-
-[tools]
-enabled = "think,calculator,file_write"
-
-[security]
-allowed_dirs = ["$workspacePath"]
-
-[security.capabilities]
-policy_path = "$capabilityPolicyPath"
-"@
-
-    $script:stage = "desktop_start"
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $desktopExe
-    $psi.WorkingDirectory = $projectRoot
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.CreateNoWindow = $true
-    $psi.EnvironmentVariables["OPENJARVIS_DESKTOP_PROFILE"] = "test"
-    $psi.EnvironmentVariables["OPENJARVIS_DESKTOP_TEST_ROOT"] = $runRoot
-    $psi.EnvironmentVariables["OPENJARVIS_DESKTOP_BACKEND_PORT"] = "$port"
-    if ($VerifyApprovalWindow) {
-        $psi.EnvironmentVariables["OPENJARVIS_DESKTOP_TEST_APPROVAL_WINDOW"] = "1"
-    }
-    if ($VerifyApprovalSessionExpiry) {
-        $psi.EnvironmentVariables["OPENJARVIS_DESKTOP_TEST_APPROVAL_TTL"] = "20"
-    }
-    # These are scoped to the desktop and descendants so WebView and temp
-    # storage cannot reuse the operator's normal profile during the harness.
-    $psi.EnvironmentVariables["USERPROFILE"] = Join-Path $runRoot "UserProfile"
-    $psi.EnvironmentVariables["APPDATA"] = Join-Path $runRoot "AppData"
-    $psi.EnvironmentVariables["LOCALAPPDATA"] = Join-Path $runRoot "LocalAppData"
-    $psi.EnvironmentVariables["WEBVIEW2_USER_DATA_FOLDER"] = Join-Path $runRoot "WebView2"
-    $psi.EnvironmentVariables["TEMP"] = Join-Path $runRoot "Temp"
-    $psi.EnvironmentVariables["TMP"] = Join-Path $runRoot "Temp"
-
-    Start-TestDesktop -StartInfo $psi
-    $firstDesktopPid = $script:desktopProcess.Id
-
-    $script:stage = "backend_readiness"
-    $firstBackendPid = Wait-OwnedBackendHealth -Port $port
-    $script:result.generations["first"] = [ordered]@{ desktop_pid = $firstDesktopPid; backend_pid = $firstBackendPid }
-    Add-Check "backend_health" $true "HTTP 200 came from listener PID $firstBackendPid, a descendant of Desktop PID $firstDesktopPid."
-
-    $script:stage = "model_allowlist"
-    $models = Invoke-LoopbackJson "http://127.0.0.1:$port/v1/models"
-    $modelIds = @($models.data | ForEach-Object { $_.id })
-    Add-Check "local_model_allowlist" (($modelIds -contains "qwen3.5:9b") -and ($modelIds -contains "gpt-oss:20b")) "Both allowed local models are advertised."
-
-    $script:stage = "bootstrap"
-    $bootstrapStatusPath = Join-Path $runRoot "Results\bootstrap-status.json"
-    $bootstrapStatus = Wait-BootstrapMarker -Path $bootstrapStatusPath -DesktopPid $firstDesktopPid
-    $firstAuthenticated = $null -ne $bootstrapStatus -and
-        $bootstrapStatus.bootstrap_authenticated -eq $true -and
-        (Test-ManagedAncestry -ProcessId $firstBackendPid -AncestorId ([int]$bootstrapStatus.backend_launcher_pid))
-    Add-Check "trusted_session_issued" $firstAuthenticated "Bootstrap marker belongs to Desktop PID $firstDesktopPid and the launcher of backend PID $firstBackendPid."
-    $script:result.generations["first"]["bootstrap_recorded_at_unix_ms"] = [int64]$bootstrapStatus.recorded_at_unix_ms
-    $script:result.generations["first"]["bootstrap_authenticated"] = $bootstrapStatus.bootstrap_authenticated
-    if ($VerifyApprovalWindow) {
-        $script:stage = "approval_window"
-        $approvalWindowReady = Test-ApprovalWindowReady -DesktopPid $firstDesktopPid
-        Add-Check "approval_window_opened" $approvalWindowReady "Visible approval WebView loaded its authenticated list."
-    }
-    if ($VerifyApprovalSessionExpiry) {
-        $script:stage = "approval_session_expiry"
-        $reconnectPath = Join-Path $runRoot "Results\approval-session-reconnected.json"
-        $deadline = [datetime]::UtcNow.AddSeconds(35)
-        $reconnected = $false
-        do {
-            $marker = Get-RunJson -Path $reconnectPath
-            if ($null -ne $marker -and $marker.desktop_pid -eq $firstDesktopPid -and
-                $marker.renewed_after_http_403) {
-                $reconnected = $true
-                break
-            }
-            Start-Sleep -Milliseconds 250
-        } while ([datetime]::UtcNow -lt $deadline)
-        Add-Check "expired_approval_session_renewed" $reconnected "The approval WebView reconnected after an authenticated expiry 403 (20s test TTL)."
-        $reconnectedAt = (Get-Item -LiteralPath $reconnectPath).LastWriteTimeUtc
-        $restored = (Test-ApprovalWindowReady -DesktopPid $firstDesktopPid -After $reconnectedAt) -and
-            (Wait-OwnedBackendHealth -Port $port) -eq $firstBackendPid
-        Add-Check "approval_list_restored_same_backend" $restored "The visible approval WebView loaded its list again on the same Desktop and Backend."
-    }
-
-    $script:stage = "approval_fail_closed"
-    $approvalRejected = $false
-    try {
-        Invoke-LoopbackJson "http://127.0.0.1:$port/v1/security/approvals" | Out-Null
-    }
-    catch {
-        $approvalRejected = $_.Exception.Message.StartsWith("HTTP 403:")
-    }
-    Add-Check "approval_fail_closed" $approvalRejected "Unauthenticated approval listing must return HTTP 403."
-
-    Add-Check "isolated_inference_config" (Test-Path -LiteralPath (Join-Path $runRoot "Config\inference.json")) "Desktop read the prepared test-profile inference config."
-
-    if ($InteractiveApproval) {
-        # This is deliberately only a human-observation hold.  It creates no
-        # approval, performs no click, and does not inject a privileged API
-        # token into the test harness.  A user must initiate a normal tool
-        # request from the desktop, inspect the dedicated approval window,
-        # and press Enter here when finished.
-        $script:stage = "interactive_approval"
-        $workspace = Join-Path $runRoot "Workspace"
-        Write-Host ""
-        Write-Host "Interactive approval verification is ready." -ForegroundColor Cyan
-        Write-Host "1. In the isolated Desktop, request: create $workspace\approval-test.txt containing 'OpenJarvis approval E2E success'."
-        Write-Host "2. Open the dedicated Security approvals window, inspect the target/action, then test Approve, Deny, or Cancel."
-        Write-Host "3. Confirm the file only appears after native confirmation. Press Enter here to continue lifecycle cleanup."
         Write-Host "The Desktop remains open until you press Enter."
         $null = Read-Host
         Add-Check "interactive_approval_window_held" $true "Desktop was held for direct user approval verification; user actions are not asserted by the harness."
