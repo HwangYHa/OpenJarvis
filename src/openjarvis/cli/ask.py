@@ -399,6 +399,7 @@ def _run_agent(
     no_context: bool = False,
     *,
     yes: bool = False,
+    security_context=None,
 ):
     """Instantiate and run an agent, returning the AgentResult."""
     # Import agents to trigger registration
@@ -424,17 +425,42 @@ def _run_agent(
         import openjarvis.tools  # noqa: F401
 
         tools = _build_tools(tool_names, config, engine, model_name)
+        if config.security.enabled:
+            from types import SimpleNamespace
+
+            from openjarvis.system.builder import SystemBuilder
+
+            security = security_context or SimpleNamespace(
+                network_policy=None, capability_policy=capability_policy,
+                emergency_stop=None, approvals=None,
+            )
+            tools = SystemBuilder._protect_tool_instances(tools, security)
 
     # MCP tools from config.tools.mcp.servers. Loaded regardless of
     # tool_names — if the caller passed --tools, the loader filters MCP
     # tools to those names; otherwise every MCP tool is included.
     from openjarvis.mcp.loader import load_mcp_tools_from_config
 
-    mcp_tools, mcp_clients = load_mcp_tools_from_config(
-        config.tools.mcp,
-        allowed_names=set(tool_names) if tool_names else None,
-        config_dir=config._config_dir,
-    )
+    if config.security.enabled:
+        policy = getattr(security_context, "network_policy", None)
+        if policy is None:
+            # A headless CLI has no trusted approval continuation. Never
+            # instantiate a raw HTTP MCP transport without the broker.
+            mcp_tools, mcp_clients = [], []
+        else:
+            mcp_tools, mcp_clients = load_mcp_tools_from_config(
+                config.tools.mcp,
+                allowed_names=set(tool_names) if tool_names else None,
+                config_dir=config._config_dir,
+                network_policy=policy,
+                allow_external=False,
+            )
+    else:
+        mcp_tools, mcp_clients = load_mcp_tools_from_config(
+            config.tools.mcp,
+            allowed_names=set(tool_names) if tool_names else None,
+            config_dir=config._config_dir,
+        )
     if mcp_tools:
         # Dedup against registry tools by spec.name — first occurrence wins
         # so a registry tool always takes precedence over an MCP tool with
@@ -1140,6 +1166,7 @@ def ask(
                 memory_files_config=effective_mf,
                 no_context=no_context,
                 yes=yes,
+                security_context=sec,
             )
         except EngineContextLengthError as exc:
             # Not a reachability problem — pointing the user at server/host
