@@ -37,10 +37,11 @@ logger = logging.getLogger(__name__)
 _instances: Dict[str, Any] = {}
 _SYNC_STOP_TIMEOUT_SECONDS = 5.0
 
-# Direct HTTP connectors without a trusted policy/approval transport.
+# Direct network connectors without a trusted policy/approval transport.
 _UNMIGRATED_HTTP_CONNECTORS = frozenset({
     "hackernews", "weather", "dropbox", "notion", "slack",
     "granola", "github_notifications", "oura",
+    "gmail_imap", "imap", "outlook",
 })
 
 
