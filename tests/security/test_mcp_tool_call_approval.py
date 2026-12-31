@@ -131,6 +131,26 @@ def test_audit_preflight_failure_keeps_approval_pending_without_call(approved_ap
     transport.assert_not_called()
 
 
+def test_completion_audit_failure_never_replays_tool(approved_app):
+    http, state, _, client, transport = approved_app
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    assert pending.status_code == 202
+    approval_id = pending.json()["approval_id"]
+    state.audit_logger.log.side_effect = [None, OSError("audit unavailable")]
+
+    path = f"/v1/security/approvals/{approval_id}/approve"
+    result = http.post(path, headers=HEADERS)
+    assert result.status_code == 200
+    assert result.json()["status"] == "completed"
+    assert state.audit_logger.log.call_count == 2
+    assert state.audit_logger.log.call_args_list[0].args[0].action_taken == (
+        "approval_execution_started"
+    )
+    assert http.post(path, headers=HEADERS).status_code == 409
+    transport.return_value.permit_tool_call_once.assert_called_once()
+    client.return_value.call_tool.assert_called_once()
+
+
 def test_reviewed_arguments_stay_out_of_persistent_audit(approved_app):
     http, state, _, client, _ = approved_app
     state.audit_logger = MagicMock()
