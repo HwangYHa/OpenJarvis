@@ -400,6 +400,8 @@ def _audit(
     """Persist approval lifecycle metadata without executable arguments."""
     logger = getattr(request.app.state, "audit_logger", None)
     if logger is None:
+        if required:
+            raise HTTPException(503, "Approval audit unavailable")
         return
     try:
         from openjarvis.security.types import SecurityEvent, SecurityEventType
