@@ -629,3 +629,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 감사 로거 누락 회귀 Windows 확인: 승인/MCP pytest 22건 및 Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 실행 완료 뒤 `tool_completed` 감사 저장이 실패하는 경우 이미 일어난 외부 호출을 되돌릴 수 없다. 기존 응답은 완료로 유지하고 재승인에서 같은 호출이 재실행되지 않는지 실패 주입 회귀를 추가했다. 선행 `approval_execution_started`는 기록되어야 하며, 완료 상태의 영속적인 별도 기록·복구는 아직 구현되지 않았다. 새 회귀 Windows 확인 전이다.
 
 2026-12-31 Desktop MCP 검증 준비: 완료 감사 실패 회귀 Windows pytest 23건·Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 격리 Desktop lifecycle 스크립트에 opt-in `-McpServerUrl`/`-McpToolName`을 추가했다. 명시한 깨끗한 HTTPS URL을 격리 MCP 설정에 쓰고 Desktop 사용자에게 해당 호스트 연결과 한 도구 실행 권한만 준다. 기본 harness 설정은 유지한다. 외부 서버의 안전성과 실제 GUI 승인/거절/재실행 결과는 검증하지 않았으며, Windows PowerShell 구문 확인과 테스트용 서버 확보가 남았다.
+
+2026-12-31 Desktop MCP harness 구문 수정: 최초 Windows Parser에서 예상 외 `)`·`}` 세 건이 나왔고 287줄이 변경되는 잘못된 치환을 확인했다(사용자 실행 결과). 마지막 정상 원본에서 옵션 부분만 다시 구성해 변경량을 45줄로 줄였다. 새 커밋의 Windows Parser 재확인 전이므로 MCP GUI 테스트를 아직 진행하지 않는다.
