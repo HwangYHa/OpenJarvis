@@ -7,6 +7,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -577,9 +578,11 @@ def test_ask_resolves_mcp_servers_file_against_config_dir(tmp_path, monkeypatch)
             EventBus(),
             0.1,
             32,
+            security_context=SimpleNamespace(network_policy=MagicMock()),
         )
 
     assert seen["config_dir"] == tmp_path
+    assert seen["allow_external"] is False
 
 
 @pytest.mark.parametrize("use_skill", [False, True], ids=["agent-tool", "skill-step"])
