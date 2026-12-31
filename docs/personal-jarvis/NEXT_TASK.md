@@ -268,3 +268,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 확인: 기본 거부 순서 수정 후 Windows MCP/SystemBuilder 대상 회귀 32건·하위 테스트 2건 및 Rustfmt 통과. 남은 항목은 (1) 수정 후 Python Ruff/Cargo check와 Desktop 프런트엔드 빌드·실제 GUI 승인 클릭, (2) 보호 실행의 독립 Connector/OAuth·검색 SDK 호출 범위 확인, (3) 보호 경로 전체 확대 회귀와 감사 비밀 비노출 점검이다.
 
 2026-12-31 추가: `jarvis ask --agent`의 독립 도구·MCP 생성에서 보호 정책 누락을 찾아 기본 거부·정책 주입을 추가했다. Windows에서 `tests/security/test_ask_outbound_boundary.py` 및 기존 CLI ask 회귀와 Ruff를 확인한다. 이후 독립 Connector/OAuth 호출과 검색 SDK 추가 진입점을 조사한다.
+
+2026-12-31 추가: `jarvis chat`의 직접 등록 도구·MCP 로더에도 보호 정책을 주입하고 외부 전송을 기본 거부했다. Windows의 `tests/cli/test_chat_cmd.py`, `tests/cli/test_ask_agent.py`, 신규 ask·SystemBuilder 보안 회귀 및 Ruff 확인 후 남은 Connector/OAuth 호출을 이어간다.
