@@ -94,27 +94,23 @@ def _run_shell(command: str, timeout: int, cwd: str | None, env: dict[str, str])
         if os.name == "nt":
             from openjarvis.security.windows_job import WindowsProcessJob
 
-            # The bootstrap only reads stdin. Assign it to the Job before
-            # delivering the command, so no shell child can escape that gap.
-            bootstrap = (
-                "import subprocess,sys; "
-                "raise SystemExit(subprocess.call(sys.stdin.read(), shell=True))"
-            )
+            # CREATE_SUSPENDED keeps the actual cmd.exe from spawning a child
+            # until it has been assigned to the kill-on-close Job.
             job = WindowsProcessJob()
             proc = None
             try:
                 proc = subprocess.Popen(
-                    [os.sys.executable, "-c", bootstrap],
-                    stdin=subprocess.PIPE,
+                    command,
+                    shell=True,  # nosec B602 -- confirmed shell tool
                     stdout=stdout,
                     stderr=stderr,
                     cwd=cwd,
                     env=env,
-                    text=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW,
+                    creationflags=0x00000004,  # CREATE_SUSPENDED
                 )
                 job.assign(proc.pid)
-                proc.communicate(input=command, timeout=timeout)
+                job.resume(proc.pid)
+                proc.wait(timeout=timeout)
                 return subprocess.CompletedProcess(
                     command,
                     proc.returncode,
