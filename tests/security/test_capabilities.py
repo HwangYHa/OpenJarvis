@@ -91,6 +91,7 @@ class TestCapability:
             "screen:capture",
             "computer:control",
             "mcp:connect",
+            "mcp:execute",
             "external:api",
             "secret:access",
             "system:modify",
