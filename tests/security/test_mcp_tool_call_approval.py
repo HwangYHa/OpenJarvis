@@ -96,6 +96,28 @@ def test_approved_call_is_exactly_once(approved_app):
     state.outbound_network_policy.request.assert_not_called()
 
 
+def test_reviewed_arguments_stay_out_of_persistent_audit(approved_app):
+    http, state, _, client, _ = approved_app
+    state.audit_logger = MagicMock()
+    secret = "AUDIT_SENTINEL_PRIVATE_ARGUMENT"
+    pending = http.post(
+        CALL, headers=HEADERS, json={"arguments": {"api_key": secret}},
+    )
+    assert pending.status_code == 202
+    approval_id = pending.json()["approval_id"]
+    review = http.get("/v1/security/approvals", headers=HEADERS)
+    assert secret in review.json()["actions"][0]["reason"]
+    approved = http.post(
+        f"/v1/security/approvals/{approval_id}/approve", headers=HEADERS,
+    )
+    assert approved.status_code == 200
+    client.return_value.call_tool.assert_called_once_with(
+        "safe_tool", {"api_key": secret},
+    )
+    assert secret not in str(state.audit_logger.log.call_args_list)
+    assert secret not in str(approved.json())
+
+
 @pytest.mark.parametrize("change", ["config", "capability", "catalog", "arguments"])
 def test_changed_scope_fails_before_network(approved_app, change):
     http, state, servers, client, transport = approved_app
