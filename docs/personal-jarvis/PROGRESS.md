@@ -641,3 +641,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2027-01-01 Windows Job 재실행 결과: 사용자 Windows에서 shell 전체 pytest 20 통과·8 실패, Ruff 통과, 작업 트리 깨끗함. 8건이 모두 Python 명령의 9009 종료로 동일해 Job 자손 종료 계약은 아직 검증되지 않았다. `get_python_executable()`의 Windows 우선순위를 `python`으로 변경하고 해당 유닛 테스트를 추가했다. shell 회귀의 `_python_cmd`는 경로 탐색 대신 pytest 실행 중인 `sys.executable`을 사용한다. Windows 재검증 전이며 원인은 가설이다.
 
 2027-01-01 Windows Job Python 실행 재검증 완료: 사용자 Windows에서 `tests/core/test_utils.py` 및 `tests/tools/test_shell_exec.py` 46 통과·2 건너뜀, Ruff 통과, 작업 트리 깨끗함. `sys.executable`로 실행한 테스트에서 Windows Job 정상 종료·타임아웃 뒤 자손 정리와 할당/재개 실패 기본 거부 회귀가 통과했다. 이 결과는 `shell_exec` 경로에 한정된다. 별도 `subprocess_sandbox`는 아직 POSIX `os.setsid`/`killpg`에 의존하며 Windows 종료 계약 확인이 남았다.
+
+2027-01-01 `subprocess_sandbox` Windows 경계 초안: `run_sandboxed()`의 Windows 경로에서 일시 중지한 셸을 kill-on-close Job에 등록한 뒤 재개하고, 정상 종료·타임아웃·예외에서 Job 및 프로세스를 정리한다. Windows 실행에 필요한 기본 환경 변수를 전달하고, 기존 PID-only `kill_process_tree`는 Windows에서 최선 노력 정리로 분기했다. Windows 자손 지연 쓰기·할당 실패 테스트 및 기존 테스트 명령의 플랫폼 적응을 추가했다. 두 수정 파일의 Python AST와 88자 검사만 통과했으며 Windows pytest/Ruff는 아직 미검증이다.
