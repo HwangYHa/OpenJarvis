@@ -91,6 +91,50 @@ def _run_shell(command: str, timeout: int, cwd: str | None, env: dict[str, str])
     # Files avoid waiting indefinitely for inherited output pipes on Windows
     # and keep a large command response out of application memory.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        if os.name == "nt":
+            from openjarvis.security.windows_job import WindowsProcessJob
+
+            # The bootstrap only reads stdin. Assign it to the Job before
+            # delivering the command, so no shell child can escape that gap.
+            bootstrap = (
+                "import subprocess,sys; "
+                "raise SystemExit(subprocess.call(sys.stdin.read(), shell=True))"
+            )
+            job = WindowsProcessJob()
+            proc = None
+            try:
+                proc = subprocess.Popen(
+                    [os.sys.executable, "-c", bootstrap],
+                    stdin=subprocess.PIPE,
+                    stdout=stdout,
+                    stderr=stderr,
+                    cwd=cwd,
+                    env=env,
+                    text=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW,
+                )
+                job.assign(proc.pid)
+                proc.communicate(input=command, timeout=timeout)
+                return subprocess.CompletedProcess(
+                    command,
+                    proc.returncode,
+                    _read_output(stdout, "stdout"),
+                    _read_output(stderr, "stderr"),
+                )
+            except BaseException:
+                if proc is not None:
+                    try:
+                        job.terminate()
+                    except OSError:
+                        pass
+                    if proc.poll() is None:
+                        _stop_shell(proc)
+                    else:
+                        proc.wait(timeout=2)
+                raise
+            finally:
+                job.close()
+
         # Shell syntax is this confirmed tool's API, not a string built from
         # unrelated request data. Its capability/confirmation gates stay intact.
         proc = subprocess.Popen(
