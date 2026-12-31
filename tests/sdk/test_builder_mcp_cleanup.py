@@ -51,7 +51,7 @@ def test_failed_initialize_closes_the_client(_mock_mcp_stack, caplog):
         caplog.at_level("WARNING"),
         pytest.raises(RuntimeError, match="handshake failed"),
     ):
-        builder._discover_external_mcp({"name": "broken", "url": "http://broken"})
+        builder._discover_external_mcp({"name": "broken", "command": "broken"})
 
     assert bad_client not in builder._mcp_clients
     bad_client.close.assert_called_once()
