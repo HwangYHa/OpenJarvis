@@ -85,7 +85,10 @@ class WindowsProcessJob:
         """Resume the sole primary thread after Job assignment succeeds."""
         import psutil
 
-        threads = psutil.Process(pid).threads()
+        try:
+            threads = psutil.Process(pid).threads()
+        except psutil.Error as exc:
+            raise OSError("Suspended shell thread lookup failed") from exc
         if len(threads) != 1:
             raise OSError("Suspended shell has no unique primary thread")
         self._api.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
