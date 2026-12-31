@@ -14,10 +14,28 @@ import pytest
 
 from openjarvis.core.utils import (
     _windows_process_alive,
+    get_python_executable,
     open_browser,
     process_alive,
     terminate_process,
 )
+
+
+class TestPythonExecutable:
+    def test_windows_prefers_active_python_over_store_alias(self) -> None:
+        venv_python = r"J:\OpenJarvis\.venv\Scripts\python.exe"
+        with (
+            patch("openjarvis.core.utils.platform.system", return_value="Windows"),
+            patch(
+                "openjarvis.core.utils.shutil.which",
+                side_effect=lambda name: {
+                    "python": venv_python,
+                    "python3": r"C:\Users\tester\WindowsApps\python3.exe",
+                }[name],
+            ) as which,
+        ):
+            assert get_python_executable() == venv_python
+        which.assert_called_once_with("python")
 
 
 class TestProcessAlive:
