@@ -30,7 +30,8 @@ def _safe_rich_label(value: object) -> str:
 
 
 def _load_mcp_tools(
-    config, tool_names: List[str], existing: list, console: Console
+    config, tool_names: List[str], existing: list, console: Console,
+    security_context=None,
 ) -> tuple[list, list]:
     """Load external MCP tools for chat the same way ``ask``/``serve`` do.
 
@@ -41,10 +42,17 @@ def _load_mcp_tools(
     try:
         from openjarvis.mcp.loader import load_mcp_tools_from_config
 
+        kwargs = {
+            "allowed_names": set(tool_names) if tool_names else None,
+            "config_dir": config._config_dir,
+        }
+        if config.security.enabled:
+            policy = getattr(security_context, "network_policy", None)
+            if policy is None:
+                return [], []
+            kwargs.update(network_policy=policy, allow_external=False)
         mcp_tools, mcp_clients = load_mcp_tools_from_config(
-            config.tools.mcp,
-            allowed_names=set(tool_names) if tool_names else None,
-            config_dir=config._config_dir,
+            config.tools.mcp, **kwargs
         )
     except Exception as exc:
         console.print(f"[yellow]MCP tools unavailable: {escape(str(exc))}[/yellow]")
@@ -273,8 +281,15 @@ def chat(
                                     )
                                 elif isinstance(tcls, BaseTool):
                                     tool_instances.append(tcls)
+                    if config.security.enabled:
+                        from openjarvis.system.builder import SystemBuilder
+
+                        tool_instances = SystemBuilder._protect_tool_instances(
+                            tool_instances, security
+                        )
                     mcp_tools, mcp_clients = _load_mcp_tools(
-                        config, tool_names_list, tool_instances, console
+                        config, tool_names_list, tool_instances, console,
+                        security_context=security,
                     )
                     tool_instances.extend(mcp_tools)
                     if tool_instances:
