@@ -612,3 +612,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 보호 경로 통합 확인: MCP 목록·도구별 승인, Connector/OAuth 기본 거부, SDK/CLI, 서버 팩토리, 검색·HTTP 도구를 한 번에 실행한 Windows pytest 415건·하위 테스트 14건 통과, 작업 트리 깨끗함(사용자 실행 결과). 프런트엔드 Vitest 174건·빌드와 Cargo fmt/check는 직전 확대 검증에서 통과했다. 다음 종료 조건은 격리된 실제 Desktop에서 테스트 전용 MCP 서버의 목록→인자 검토→한 번 승인→거절·취소·재실행을 확인하고, 그 과정의 승인 사유·감사 기록에 자격증명이 남지 않는지 점검하는 것이다. 전체 저장소 확대 회귀의 Windows/실계정/사용자 허용 경로 실패는 별도 분류해 추적한다.
 
 2026-12-31 확인: MCP 도구 인자의 신뢰 Desktop 승인 사유 표시와 영구 감사 기록·승인 응답 비노출을 검사한 추가 Windows 회귀 14건 및 Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 실제 Desktop의 MCP 도구 승인 클릭은 테스트 전용 공개 HTTPS MCP 서버와 사용자별 `mcp:connect`/`mcp:execute` 권한을 준비한 뒤 수행한다. 격리 lifecycle harness의 `-InteractiveApproval`은 창을 유지할 뿐 MCP 서버를 구성하거나 승인 클릭 결과를 자동 주장하지 않는다.
+
+2026-12-31 Desktop MCP 실호출 차단 요인: 사용자 로컬 설정 조회에서 `tools.mcp.enabled=True`이지만 `resolve_mcp_servers(...) == []`였다. 따라서 실제 Desktop의 MCP 목록·도구 승인 호출 대상이 없으며 양성 GUI E2E를 통과했다고 기록할 수 없다. 현재 lifecycle harness는 자체 격리 config에 `think,calculator,file_write`만 쓰고 MCP 서버/권한을 구성하지 않으므로, 기존 운영 설정에 서버를 추가하더라도 해당 harness에서 MCP 승인 검증이 자동으로 가능해지는 것은 아니다. 코드 단위·보호 경로 회귀 합격과 GUI 실호출 미검증을 분리해 추적한다.
