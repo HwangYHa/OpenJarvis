@@ -17,7 +17,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from openjarvis.core import get_python_executable
 from openjarvis.tools.shell_exec import ShellExecTool
 
 
@@ -42,7 +41,7 @@ def _make_mock_rust(side_effect=None, return_value=None):
 
 def _python_cmd(code: str) -> str:
     """Shell command that runs *code* with Python, quoted for sh or cmd."""
-    args = [get_python_executable(), "-c", code]
+    args = [sys.executable, "-c", code]
     if os.name == "nt":
         return subprocess.list2cmdline(args)
     return shlex.join(args)
