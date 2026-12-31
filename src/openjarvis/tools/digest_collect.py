@@ -426,6 +426,7 @@ class DigestCollectTool(BaseTool):
 
     tool_id = "digest_collect"
     is_local = True
+    _protected_runtime = False
 
     @property
     def spec(self) -> ToolSpec:
@@ -486,6 +487,9 @@ class DigestCollectTool(BaseTool):
         errors: List[str] = []
 
         for source in sources:
+            if self._protected_runtime:
+                errors.append(f"Connector '{source}' requires managed sync approval")
+                continue
             if not ConnectorRegistry.contains(source):
                 errors.append(f"Connector '{source}' not available")
                 continue
