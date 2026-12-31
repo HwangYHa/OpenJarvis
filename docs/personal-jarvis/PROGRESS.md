@@ -599,3 +599,6 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - Windows의 ask/chat/deep-research 대상 회귀 90건 및 Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). Local-Only 모의 모델 허용과 구형 도구 확인 프롬프트 테스트의 권한 설정을 각 테스트에만 명시했다.
 - 독립 Python SDK의 `Jarvis.ask_full(..., agent=..., tools=...)`는 CLI/SystemBuilder를 건너뛰고 도구를 생성했다. SDK가 보안 컨텍스트를 보관하고 보호 모드 도구에 공용 정책을 연결한다. 검색은 정책이 없으면 제외되고, HTTP 도구는 보호 모드로 표시한다.
 - `morning_digest`가 직접 생성하는 `DigestCollectTool`은 임의 Connector를 직접 만들어 sync했다. 보호 런타임에서는 이 경로를 기본 거부해 Connector 생성 전 멈춘다. 관리형 승인/동기화 경로가 준비되기 전까지 보호 실행의 digest 수집은 사용할 수 없다. 신규 회귀는 Windows 확인 전이다.
+
+- SDK 확대 회귀에서 신규 보호 경계 4건은 통과했고 기존 SDK 9건은 모의 `test-model`/`custom-model`이 Local-Only 허용 목록에 없어 실패했다(사용자 Windows 결과: 35 통과, 9 실패). 테스트 구성에 해당 두 가상 모델만 명시해 재검증 대기 중이다.
+- 프로그램 방식 `create_app`으로 미리 만든 도구 사용 에이전트의 digest 도구도 보호 표시하도록 수정했다. 서버 팩토리와 SDK, digest 회귀는 Windows 확인 전이다.
