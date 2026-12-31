@@ -442,7 +442,7 @@ def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
                 "On macOS, ensure Full Disk Access is granted in "
                 "System Settings > Privacy & Security."
             )
-            sys.exit(1)
+        sys.exit(1)
 
     # 5. Confirm and ingest
     if not click.confirm("Ingest these sources?", default=True):
