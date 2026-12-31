@@ -818,9 +818,11 @@ class TestChatMcpTools:
 
         assert result.exit_code == 0, result.output
         assert "kitchen light on" in result.output
-        loader.assert_called_once_with(
-            config.tools.mcp, allowed_names=None, config_dir=tmp_path
-        )
+        loader.assert_called_once()
+        assert loader.call_args.kwargs["config_dir"] == tmp_path
+        assert loader.call_args.kwargs["allowed_names"] is None
+        assert loader.call_args.kwargs["network_policy"] is not None
+        assert loader.call_args.kwargs["allow_external"] is False
         client.close.assert_called_once()
 
     def test_configured_tool_names_filter_mcp_tools(self, tmp_path) -> None:
