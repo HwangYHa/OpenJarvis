@@ -479,8 +479,9 @@ class TestSystemBuilderEngineInstance:
         system = builder.build()
         try:
             inner = system.engine
-            while hasattr(inner, "_engine"):
-                inner = inner._engine
+            while inner is not engine:
+                inner = getattr(inner, "_engine", None) or getattr(inner, "_inner", None)
+                assert inner is not None
             assert inner is engine
             assert system.engine_key == "endpoint"
         finally:
