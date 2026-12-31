@@ -162,6 +162,7 @@ def mock_setup():
 
         config = JarvisConfig()
         config.traces.enabled = False
+        config.security.local_only_models.append("test-model")
         mock_cfg.return_value = config
         mock_ge.return_value = ("mock", engine)
         mock_de.return_value = [("mock", engine)]
@@ -248,6 +249,7 @@ class TestAskAgentOption:
 
         cfg = JarvisConfig()
         cfg.traces.enabled = False
+        cfg.security.local_only_models.append("test-model")
         cfg.agent.default_agent = ""
         monkeypatch.setattr(_ask_mod, "load_config", lambda *a, **kw: cfg)
         result = runner.invoke(cli, ["ask", "Hello"])
@@ -472,6 +474,7 @@ class TestPersonaFilesReachModel:
         user.write_text("USER_SENTINEL", encoding="utf-8")
 
         cfg = JarvisConfig()
+        cfg.security.local_only_models.append("test-model")
         cfg.traces.enabled = False
         cfg.memory_files.soul_path = str(soul)
         cfg.memory_files.memory_path = str(memory)
@@ -522,6 +525,7 @@ class TestPersonaFilesReachModel:
         soul.write_text("ORCH_PERSONA_SENTINEL", encoding="utf-8")
 
         cfg = JarvisConfig()
+        cfg.security.local_only_models.append("test-model")
         cfg.memory_files.soul_path = str(soul)
         cfg.agent.context_from_memory = False
 
@@ -694,6 +698,7 @@ def test_ask_respects_no_context(
 
     cfg = JarvisConfig()
     cfg.traces.enabled = False
+    cfg.security.local_only_models.append("test-model")
     cfg.agent.default_agent = "simple"
     cfg.agent.context_from_memory = True
     cfg.memory_files.soul_path = str(tmp_path / "SOUL.md")
