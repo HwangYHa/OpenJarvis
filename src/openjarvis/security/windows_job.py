@@ -81,6 +81,26 @@ class WindowsProcessJob:
         finally:
             self._api.CloseHandle(process)
 
+    def resume(self, pid: int) -> None:
+        """Resume the sole primary thread after Job assignment succeeds."""
+        import psutil
+
+        threads = psutil.Process(pid).threads()
+        if len(threads) != 1:
+            raise OSError("Suspended shell has no unique primary thread")
+        self._api.OpenThread.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        self._api.OpenThread.restype = wintypes.HANDLE
+        self._api.ResumeThread.argtypes = (wintypes.HANDLE,)
+        self._api.ResumeThread.restype = wintypes.DWORD
+        thread = self._api.OpenThread(0x0002, False, threads[0].id)
+        if not thread:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            if self._api.ResumeThread(thread) == 0xFFFFFFFF:
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            self._api.CloseHandle(thread)
+
     def terminate(self) -> None:
         if self._handle and not self._api.TerminateJobObject(self._handle, 1):
             raise ctypes.WinError(ctypes.get_last_error())
