@@ -579,3 +579,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - Windows 대상 CLI/MCP 회귀 첫 실행은 31건 통과·1건 실패(하위 테스트 2건 통과)였다. 실패는 승인 없는 `tools/call`의 기존 기본 거부 메시지보다 새 인자 검증이 먼저 실행된 순서 회귀였다. 등록되지 않은 호출은 먼저 `method_requires_approval`로 거부하고, Rustfmt가 지적한 3곳의 형식을 수정했다. Ruff 및 Cargo 오프라인 검사는 첫 실행에서 통과했으며 수정 후 Windows 전체 재검증은 대기 중이다.
 
 - Windows 재검증에서 SystemBuilder/MCP 승인 경계 pytest 32건·하위 테스트 2건과 `cargo fmt --check` 통과(사용자 실행 결과, 2026-12-31 KST). Cargo check 및 Ruff는 수정 전 실행에서 통과했으며 수정 후 결과와 전체 보호 회귀는 별도 확인이 필요하다.
+
+### Phase 2.3.3 jarvis ask의 직접 도구 생성 경계 (2026-12-31 KST)
+
+- `jarvis ask --agent`는 SystemBuilder를 통하지 않고 로컬 도구와 MCP 서버를 직접 생성했다. 보호 설정에서는 검색·HTTP 도구의 원본 구현에 같은 정책을 적용하고, 신뢰 Desktop continuation이 없는 검색 실행은 기본 거부한다. 앱 아웃바운드 정책이 없을 때 검색 도구와 외부 MCP 로더를 건너뛰며, 정책이 있을 때 MCP에는 `allow_external=False`를 주입한다. 명시적으로 보안을 끈 실행의 기존 계약은 유지한다.
+- 대상 회귀를 추가했으며 Windows 테스트·Ruff는 확인 대기 중이다. 나머지 Connector/OAuth의 독립 호출과 전체 확대 회귀를 계속 점검한다.
