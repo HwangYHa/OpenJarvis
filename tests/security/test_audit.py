@@ -45,6 +45,48 @@ class TestAuditLogger:
         assert results[0].action_taken == "warn"
         logger.close()
 
+    def test_sensitive_scan_payload_is_redacted_before_sqlite_write(
+        self, tmp_path: Path
+    ) -> None:
+        import sqlite3
+
+        for event_type in (
+            SecurityEventType.SECRET_DETECTED,
+            SecurityEventType.PII_DETECTED,
+        ):
+            db_path = tmp_path / f"{event_type.value}.db"
+            logger = AuditLogger(db_path=db_path)
+            sentinel = "PRIVATE_AUDIT_SENTINEL"
+            logger.log(
+                SecurityEvent(
+                    event_type=event_type,
+                    timestamp=time.time(),
+                    findings=[
+                        ScanFinding(
+                            pattern_name="sensitive_pattern",
+                            matched_text=sentinel,
+                            threat_level=ThreatLevel.HIGH,
+                            start=0,
+                            end=len(sentinel),
+                            description=f"Detected {sentinel}",
+                        )
+                    ],
+                    content_preview=f"input: {sentinel}",
+                    action_taken="block",
+                )
+            )
+            assert logger.verify_chain() == (True, None)
+            event = logger.query()[0]
+            assert event.findings[0].pattern_name == "sensitive_pattern"
+            assert event.findings[0].matched_text == ""
+            assert event.content_preview == "[REDACTED]"
+            logger.close()
+            with sqlite3.connect(db_path) as connection:
+                row = connection.execute(
+                    "SELECT findings_json, content_preview FROM security_events"
+                ).fetchone()
+            assert sentinel not in str(row)
+
     def test_count(self, tmp_path: Path) -> None:
         logger = AuditLogger(db_path=tmp_path / "audit.db")
         assert logger.count() == 0
