@@ -588,3 +588,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 ### Phase 2.3.3 jarvis chat 직접 MCP 로더 경계 (2026-12-31 KST)
 
 - 대화형 CLI는 직접 등록 도구와 MCP 로더를 사용하므로 보호 설정에서 앱 보안 정책을 도구 원본과 MCP 로더에 주입한다. 아웃바운드 정책이 없으면 MCP 로더 실행 전 기본 거부하고, 정책이 있어도 HTTP MCP 외부 전송은 `allow_external=False`로 제한한다. 기존 chat MCP 테스트는 정책 인자 전달과 기본 거부 값을 검증하도록 갱신했다. Windows 대상 회귀·Ruff는 확인 대기 중이다.
+
+### Phase 2.3.3 Deep Research CLI 직접 Connector 경계 (2026-12-31 KST)
+
+- `jarvis deep-research-setup`은 토큰 기반 Notion/Granola/Slack/IMAP/Outlook 소스를 별도 승인 없이 직접 연결·동기화할 수 있었다. 보호 설정에서는 이관되지 않은 원격 토큰 소스 탐색·연결을 건너뛰고 로컬 Notes/iMessage/Obsidian만 대상으로 한다. 보호 ingest API의 원격 소스는 Connector 및 임베더 생성 전에 기본 거부하고, 정책이 없으면 로컬 ingest도 시작하지 않는다. 로컬 임베더에는 아웃바운드 정책을 주입한다.
+- 기존 명시적 비보호 임베디드 ingest는 유지한다. 신규 대상 회귀와 기존 CLI 테스트의 Windows pytest·Ruff는 아직 확인 전이다. 원격 소스 재활성화는 서비스별 승인·중앙 전송 이관 후 진행한다.
