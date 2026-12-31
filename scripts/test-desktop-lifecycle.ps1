@@ -472,36 +472,31 @@ try {
     } | ConvertTo-Json
     $workspacePath = (Join-Path $runRoot "Workspace").Replace("\", "/")
     $capabilityPolicyPath = (Join-Path $runRoot "Config\capabilities.json").Replace("\", "/")
-    $grants = @(
-        [ordered]@{ capability = "file:write"; pattern = "file_write" }
-    )
     $mcpConfig = ""
+    $agents = @(
+        [ordered]@{
+            agent_id = "orchestrator"
+            grants = @([ordered]@{ capability = "file:write"; pattern = "file_write" })
+            deny = @()
+        }
+    )
     if ($McpServerUrl) {
         $mcpHost = $mcpUri.DnsSafeHost.ToLowerInvariant()
-        $grants += [ordered]@{ capability = "mcp:connect"; pattern = $mcpHost }
-        $grants += [ordered]@{ capability = "mcp:execute"; pattern = "$mcpHost/$McpToolName" }
-        $mcpServers = @([ordered]@{ name = "phase233_test"; url = $McpServerUrl }) |
-            ConvertTo-Json -Depth 5
+        $agents += [ordered]@{
+            agent_id = "desktop"
+            grants = @(
+                [ordered]@{ capability = "mcp:connect"; pattern = $mcpHost }
+                [ordered]@{ capability = "mcp:execute"; pattern = "$mcpHost/$McpToolName" }
+            )
+            deny = @()
+        }
+        $mcpServers = ConvertTo-Json -InputObject @(
+            [ordered]@{ name = "phase233_test"; url = $McpServerUrl }
+        ) -Depth 5
         Write-Utf8NoBom -Path (Join-Path $runRoot "Config\mcp-servers.json") -Content $mcpServers
         $mcpConfig = "[tools.mcp]`nenabled = true`nservers = `"mcp-servers.json`""
     }
-    $capabilityPolicy = [ordered]@{
-        agents = @(
-            [ordered]@{
-                agent_id = "orchestrator"
-                grants = $grants
-                deny = @()
-            },
-            [ordered]@{
-                agent_id = "desktop"
-                grants = $(if ($McpServerUrl) { @(
-                    [ordered]@{ capability = "mcp:connect"; pattern = $mcpHost },
-                    [ordered]@{ capability = "mcp:execute"; pattern = "$mcpHost/$McpToolName" }
-                ) } else { @() })
-                deny = @()
-            }
-        )
-    } | ConvertTo-Json -Depth 5
+    $capabilityPolicy = [ordered]@{ agents = $agents } | ConvertTo-Json -Depth 5
     Write-Utf8NoBom -Path (Join-Path $runRoot "Config\inference.json") -Content $inferenceConfig
     Write-Utf8NoBom -Path (Join-Path $runRoot "Config\capabilities.json") -Content $capabilityPolicy
     Write-Utf8NoBom -Path (Join-Path $runRoot "Config\config.toml") -Content @"
