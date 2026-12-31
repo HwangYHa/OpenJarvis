@@ -272,3 +272,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 추가: `jarvis chat`의 직접 등록 도구·MCP 로더에도 보호 정책을 주입하고 외부 전송을 기본 거부했다. Windows의 `tests/cli/test_chat_cmd.py`, `tests/cli/test_ask_agent.py`, 신규 ask·SystemBuilder 보안 회귀 및 Ruff 확인 후 남은 Connector/OAuth 호출을 이어간다.
 
 2026-12-31 추가: Deep Research CLI의 토큰 기반 Connector 직접 연결·동기화 우회를 보호 모드에서 기본 거부했다. Windows에서 `tests/security/test_deep_research_cli_boundary.py`, `tests/cli/test_deep_research_setup.py` 및 Ruff를 확인한다. 남은 Connector 직접 호출 진입점과 전체 보호 경로 확대 회귀를 이어간다.
+
+2026-12-31 검증: CLI ask/chat/deep-research 대상 pytest 90건 및 Ruff 통과, 작업 트리 깨끗함. 다음 SDK `Jarvis.ask_full` 도구 생성과 digest 직접 Connector 동기화의 보호 경계 변경을 Windows에서 `tests/security/test_sdk_outbound_boundary.py`, `tests/sdk/test_sdk.py`, `tests/tools/test_digest_collect.py`, `tests/security/test_system_builder_outbound.py` 및 Ruff로 확인한다. digest 원격 수집은 관리형 승인 경로 설계 전까지 보호 모드에서 기본 거부한다. 이후 독립 Connector/OAuth 호출과 Desktop MCP 실제 GUI, 전체 보호 회귀를 진행한다.
