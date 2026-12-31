@@ -1,4 +1,4 @@
-"""Unmigrated Connector HTTP cannot start in the protected REST runtime."""
+"""Unmigrated network connectors cannot start in protected REST."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from openjarvis.server.connectors_router import create_connectors_router
 _UNMIGRATED = (
     "hackernews", "weather", "dropbox", "notion", "slack",
     "granola", "github_notifications", "oura",
+    "gmail_imap", "imap", "outlook",
 )
 
 
