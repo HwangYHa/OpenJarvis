@@ -6,12 +6,12 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-import tempfile
 
 from openjarvis.security.subprocess_sandbox import (
     build_safe_env,
@@ -95,7 +95,7 @@ class TestRunSandboxed:
             command = "cd" if os.name == "nt" else "pwd"
             result = run_sandboxed(command, working_dir=tmpdir, timeout=10.0)
             assert result.returncode == 0
-            assert tmpdir in result.stdout.strip()
+            assert os.path.normcase(tmpdir) in os.path.normcase(result.stdout.strip())
 
     def test_env_isolation(self) -> None:
         os.environ["TEST_SECRET"] = "super_secret_value"
