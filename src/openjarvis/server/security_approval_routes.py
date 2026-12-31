@@ -393,7 +393,10 @@ def _item(item: Any) -> dict[str, Any]:
     }
 
 
-def _audit(request: Request, event: str, request_id: str, action: str = "") -> None:
+def _audit(
+    request: Request, event: str, request_id: str, action: str = "",
+    *, required: bool = False,
+) -> None:
     """Persist approval lifecycle metadata without executable arguments."""
     logger = getattr(request.app.state, "audit_logger", None)
     if logger is None:
@@ -413,9 +416,10 @@ def _audit(request: Request, event: str, request_id: str, action: str = "") -> N
                 action_taken=event,
             )
         )
-    except Exception:
-        # Audit failures must not turn an approved operation into an
-        # unaudited fail-open: the execution path remains policy-gated.
+    except Exception as exc:
+        if required:
+            raise HTTPException(503, "Approval audit unavailable") from exc
+        # A post-execution audit error cannot roll back an already completed action.
         return
 
 
@@ -437,6 +441,11 @@ async def approve(request_id: str, request: Request) -> dict[str, Any]:
         (item.action for item in _manager(request).pending() if item.id == request_id),
         "",
     )
+    if action:
+        # If the configured audit store is unavailable, keep the one-shot
+        # approval pending and do not start its side effect.
+        _audit(request, "approval_execution_started", request_id, action,
+               required=True)
     try:
         _manager(request).decide(request_id, True)
     except PermissionError as exc:
