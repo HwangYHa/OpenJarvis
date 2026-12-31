@@ -577,3 +577,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 - MCP 승인 Native Confirmation에 서버로 도구 이름과 JSON 인자가 전송된다는 사실을 표시하고, 목록 조회도 외부 서버 접촉으로 설명한다. 승인 직전 설정·권한·catalog를 한 번 더 검사하고 설정의 include/exclude 필터를 등록 단계에도 적용한다. Windows GUI·Rust 검증은 대기 중이다.
 
 - Windows 대상 CLI/MCP 회귀 첫 실행은 31건 통과·1건 실패(하위 테스트 2건 통과)였다. 실패는 승인 없는 `tools/call`의 기존 기본 거부 메시지보다 새 인자 검증이 먼저 실행된 순서 회귀였다. 등록되지 않은 호출은 먼저 `method_requires_approval`로 거부하고, Rustfmt가 지적한 3곳의 형식을 수정했다. Ruff 및 Cargo 오프라인 검사는 첫 실행에서 통과했으며 수정 후 Windows 전체 재검증은 대기 중이다.
+
+- Windows 재검증에서 SystemBuilder/MCP 승인 경계 pytest 32건·하위 테스트 2건과 `cargo fmt --check` 통과(사용자 실행 결과, 2026-12-31 KST). Cargo check 및 Ruff는 수정 전 실행에서 통과했으며 수정 후 결과와 전체 보호 회귀는 별도 확인이 필요하다.
