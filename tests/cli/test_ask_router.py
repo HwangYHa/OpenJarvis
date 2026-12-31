@@ -14,6 +14,15 @@ from openjarvis.core.config import JarvisConfig
 _ask_mod = importlib.import_module("openjarvis.cli.ask")
 
 
+def _router_config():
+    cfg = JarvisConfig()
+    cfg.security.local_only_models = [
+        "test-model", "fallback-model", "llama3.2:3b",
+        "qwen2.5-coder:7b", "forced-model",
+    ]
+    return cfg
+
+
 def _mock_engine():
     """Create a mock engine that returns a simple response."""
     engine = mock.MagicMock()
@@ -104,7 +113,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
@@ -138,7 +147,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
@@ -172,7 +181,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
@@ -211,7 +220,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
@@ -258,7 +267,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
@@ -290,7 +299,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
@@ -329,7 +338,7 @@ class TestAskModelResolution:
             mock.patch.object(
                 _ask_mod,
                 "load_config",
-                return_value=JarvisConfig(),
+                return_value=_router_config(),
             ) as mock_config,
         ):
             cfg = mock_config.return_value
