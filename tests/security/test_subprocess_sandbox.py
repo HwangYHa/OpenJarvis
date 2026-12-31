@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import os
 import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 import tempfile
 
-from openjarvis.core import get_python_executable
 from openjarvis.security.subprocess_sandbox import (
     build_safe_env,
     kill_process_tree,
     run_sandboxed,
 )
+
+def _python_cmd(code: str) -> str:
+    args = [sys.executable, "-c", code]
+    return subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
+
 
 # ---------------------------------------------------------------------------
 # build_safe_env tests
@@ -73,14 +84,16 @@ class TestRunSandboxed:
         assert not result.killed
 
     def test_timeout_kills_process(self) -> None:
-        result = run_sandboxed("sleep 60", timeout=1.0)
+        command = "ping -n 60 127.0.0.1" if os.name == "nt" else "sleep 60"
+        result = run_sandboxed(command, timeout=1.0)
         assert result.timed_out
         assert result.killed
         assert result.returncode == -1
 
     def test_working_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
-            result = run_sandboxed("pwd", working_dir=tmpdir, timeout=10.0)
+            command = "cd" if os.name == "nt" else "pwd"
+            result = run_sandboxed(command, working_dir=tmpdir, timeout=10.0)
             assert result.returncode == 0
             assert tmpdir in result.stdout.strip()
 
@@ -88,7 +101,7 @@ class TestRunSandboxed:
         os.environ["TEST_SECRET"] = "super_secret_value"
         try:
             result = run_sandboxed(
-                'echo "val=$TEST_SECRET"',
+                "echo %TEST_SECRET%" if os.name == "nt" else 'echo "val=$TEST_SECRET"',
                 timeout=10.0,
             )
             assert result.returncode == 0
@@ -99,7 +112,7 @@ class TestRunSandboxed:
     def test_output_truncation(self) -> None:
         # Generate output larger than max_output_bytes
         result = run_sandboxed(
-            f"{shlex.quote(get_python_executable())} -c \"print('A' * 200)\"",
+            _python_cmd("print('A' * 200)"),
             timeout=10.0,
             max_output_bytes=50,
         )
@@ -107,7 +120,7 @@ class TestRunSandboxed:
         assert len(result.stdout) <= 50
 
     def test_non_zero_exit_code(self) -> None:
-        result = run_sandboxed("exit 42", timeout=10.0)
+        result = run_sandboxed("exit /b 42" if os.name == "nt" else "exit 42", timeout=10.0)
         assert result.returncode == 42
         assert not result.timed_out
 
@@ -121,3 +134,48 @@ class TestKillProcessTree:
     def test_no_crash_on_nonexistent_pid(self) -> None:
         # Should not raise on a PID that doesn't exist
         kill_process_tree(999999999)
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+    def test_windows_timeout_stops_descendant(self, tmp_path: Path) -> None:
+        marker = tmp_path / "late.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(3); "
+            f"Path({str(marker)!r}).write_text('unexpected')"
+        )
+        parent = (
+            "import subprocess,sys,time; "
+            f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+            "time.sleep(30)"
+        )
+        result = run_sandboxed(_python_cmd(parent), timeout=1.0)
+        assert result.timed_out and result.killed
+        time.sleep(3.5)
+        assert not marker.exists()
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+    def test_windows_normal_exit_stops_descendant(self, tmp_path: Path) -> None:
+        marker = tmp_path / "late.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(3); "
+            f"Path({str(marker)!r}).write_text('unexpected')"
+        )
+        parent = (
+            "import subprocess,sys; "
+            f"subprocess.Popen([sys.executable, '-c', {child!r}])"
+        )
+        result = run_sandboxed(_python_cmd(parent))
+        assert result.returncode == 0, result.stderr
+        time.sleep(3.5)
+        assert not marker.exists()
+
+    @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+    def test_windows_assignment_failure_never_executes(self, tmp_path: Path) -> None:
+        marker = tmp_path / "never.txt"
+        command = _python_cmd(f"from pathlib import Path; Path({str(marker)!r}).touch()")
+        with patch(
+            "openjarvis.security.windows_job.WindowsProcessJob.assign",
+            side_effect=OSError("assignment failed"),
+        ):
+            result = run_sandboxed(command)
+        assert result.returncode == -1
+        assert not marker.exists()
