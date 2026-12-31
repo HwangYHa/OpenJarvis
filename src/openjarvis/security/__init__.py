@@ -138,7 +138,7 @@ def setup_security(
             bus=bus,
         )
     except Exception as exc:
-        logger.debug("Failed to set up audit logger: %s", exc)
+        raise RuntimeError("Audit logger initialization failed") from exc
 
     # Explicit broker objects avoid an unsafe process-wide monkey patch of
     # third-party HTTP/subprocess libraries. Tool and connector wiring must
