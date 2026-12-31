@@ -633,3 +633,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 Desktop MCP harness 구문 수정: 최초 Windows Parser에서 예상 외 `)`·`}` 세 건이 나왔고 287줄이 변경되는 잘못된 치환을 확인했다(사용자 실행 결과). 마지막 정상 원본에서 옵션 부분만 다시 구성해 변경량을 45줄로 줄였다. 새 커밋의 Windows Parser 재확인 전이므로 MCP GUI 테스트를 아직 진행하지 않는다.
 
 2026-12-31 Desktop MCP harness 재검증: 사용자의 Windows PowerShell Parser 오류 0건, 기존 lifecycle `-SelfTest` 통과, 작업 트리 깨끗함. opt-in `-McpServerUrl`/`-McpToolName` 분기는 아직 실제 실행되지 않았다. 테스트 전용 공개 HTTPS MCP 서버가 설정되지 않아 Desktop GUI 승인 E2E 합격은 보류한다.
+
+2026-12-31 Windows shell Job Object 구현 초안: `shell_exec`가 Windows에서 stdin 명령을 기다리는 부트스트랩을 시작하고, kill-on-close Job을 생성·연결한 뒤에만 명령을 전달하도록 변경했다. 할당 실패 시 명령을 전송하지 않고 프로세스·핸들을 정리한다. 타임아웃과 정상 종료 시 Job을 닫아 자손을 종료한다. Windows 전용 자손 지연 쓰기·할당 실패 회귀를 추가했으며 Linux Python AST 구문 검사만 통과했다. Windows pytest/Ruff와 실제 Win32 핸들 동작은 확인 전이다. 기존 별도 `subprocess_sandbox`는 아직 이 경로로 이관하지 않았다.
