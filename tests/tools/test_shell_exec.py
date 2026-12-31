@@ -122,6 +122,39 @@ class TestShellExecTool:
         time.sleep(3.2)
         assert not marker.exists()
 
+    @pytest.mark.skipif(os.name != "nt", reason="requires Windows Job Objects")
+    def test_windows_job_closes_descendant_after_parent_exits(self, tmp_path):
+        marker = tmp_path / "late-child.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(3); "
+            f"Path({str(marker)!r}).write_text('unexpected')"
+        )
+        parent = (
+            "import subprocess,sys; "
+            f"subprocess.Popen([sys.executable, '-c', {child!r}])"
+        )
+        result = ShellExecTool().execute(command=_python_cmd(parent))
+        assert result.success is True, result.content
+        time.sleep(3.2)
+        assert not marker.exists()
+
+    @pytest.mark.skipif(os.name != "nt", reason="requires Windows Job Objects")
+    def test_windows_job_assignment_failure_never_runs_command(self, tmp_path):
+        marker = tmp_path / "unassigned.txt"
+        command = _python_cmd(
+            f"from pathlib import Path; Path({str(marker)!r}).write_text('bad')"
+        )
+        with patch(
+            "openjarvis.security.windows_job.WindowsProcessJob"
+        ) as job_class:
+            job_class.return_value.assign.side_effect = OSError(
+                "Job assignment unavailable"
+            )
+            result = ShellExecTool().execute(command=command)
+        assert result.success is False
+        assert not marker.exists()
+        job_class.return_value.close.assert_called_once()
+
     def test_timeout_capped_at_max(self):
         tool = ShellExecTool()
         result = tool.execute(command="echo ok", timeout=999)
