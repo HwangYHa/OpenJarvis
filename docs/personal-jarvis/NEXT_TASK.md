@@ -310,3 +310,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 Windows Job 수정 확인: 부트스트랩 명령 전달 방식의 Windows pytest 8건 실패·Ruff 통과를 받고 실제 `cmd.exe`를 일시 중지 생성해 Job 연결 뒤 재개하도록 교체했다. Windows에서 `tests/tools/test_shell_exec.py` 전체와 Ruff를 다시 실행한다. `psutil` 스레드 조회·Win32 ResumeThread 또는 중첩 Job 할당 실패는 명령 실행 없이 종료되어야 한다. 합격 전에는 이 경계를 활성화된 보호 기능으로 간주하지 않는다.
 
 2027-01-01 Windows Job Python 실행 재검증: 재실행에서도 20 통과·8 실패, 실패 8건 전부 Python 명령 종료 코드 9009 및 `Python ` stderr로 동일했다. 테스트 명령은 현재 pytest 인터프리터 `sys.executable`을 사용하도록 변경하고, Windows 유틸은 활성 venv의 `python`을 Store `python3` 별칭보다 우선하도록 수정·검증 테스트를 추가했다. Windows에서 `tests/core/test_utils.py` 및 `tests/tools/test_shell_exec.py` 전체와 Ruff를 확인한다. 실패가 남으면 실제 선택된 실행 파일과 cmd 인용을 먼저 조사한다.
+
+2027-01-01 Windows Job 후속: 사용자 Windows 46 통과·2 건너뜀, Ruff 통과로 `shell_exec` 대상 회귀를 확인했다. 다음에는 `src/openjarvis/security/subprocess_sandbox.py`의 Windows `preexec_fn=os.setsid`와 `kill_process_tree` 의존 경로 및 호출자를 조사하고, 기존 Job 객체 재사용 가능성을 평가한다. Windows 자손 정리 테스트를 추가한 뒤 대상 회귀를 실행한다. Desktop MCP 승인 GUI E2E는 테스트 전용 공개 HTTPS 서버 확보 전까지 보류한다.
