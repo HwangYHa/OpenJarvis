@@ -96,6 +96,24 @@ def test_approved_call_is_exactly_once(approved_app):
     state.outbound_network_policy.request.assert_not_called()
 
 
+def test_audit_preflight_failure_keeps_approval_pending_without_call(approved_app):
+    http, state, _, client, transport = approved_app
+    pending = http.post(CALL, headers=HEADERS, json={"arguments": {}})
+    assert pending.status_code == 202
+    approval_id = pending.json()["approval_id"]
+    state.audit_logger = MagicMock()
+    state.audit_logger.log.side_effect = OSError("audit database unavailable")
+
+    result = http.post(
+        f"/v1/security/approvals/{approval_id}/approve", headers=HEADERS,
+    )
+    assert result.status_code == 503
+    assert "audit database unavailable" not in result.text
+    assert state.approval_manager.is_pending(approval_id)
+    client.assert_not_called()
+    transport.assert_not_called()
+
+
 def test_reviewed_arguments_stay_out_of_persistent_audit(approved_app):
     http, state, _, client, _ = approved_app
     state.audit_logger = MagicMock()
