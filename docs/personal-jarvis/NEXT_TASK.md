@@ -308,3 +308,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 Windows Job 대상 검증: `shell_exec` Windows Job Object 연결 초안과 실패 주입·자손 지연 쓰기 회귀를 추가했다. Windows에서 `tests/tools/test_shell_exec.py`의 전체 회귀와 Ruff를 먼저 확인하고, 특히 Job 생성·할당 오류, 타임아웃 뒤 자손의 늦은 파일 쓰기, 정상 부모 종료 뒤 자손 정리를 살핀다. 실패 시 보호 도구를 배포하지 않고 원인을 수정한다. 다른 프로세스 실행 경로(`subprocess_sandbox`, 스킬 실행)까지 이 경계가 적용됐다고 간주하지 않는다.
 
 2026-12-31 Windows Job 수정 확인: 부트스트랩 명령 전달 방식의 Windows pytest 8건 실패·Ruff 통과를 받고 실제 `cmd.exe`를 일시 중지 생성해 Job 연결 뒤 재개하도록 교체했다. Windows에서 `tests/tools/test_shell_exec.py` 전체와 Ruff를 다시 실행한다. `psutil` 스레드 조회·Win32 ResumeThread 또는 중첩 Job 할당 실패는 명령 실행 없이 종료되어야 한다. 합격 전에는 이 경계를 활성화된 보호 기능으로 간주하지 않는다.
+
+2027-01-01 Windows Job Python 실행 재검증: 재실행에서도 20 통과·8 실패, 실패 8건 전부 Python 명령 종료 코드 9009 및 `Python ` stderr로 동일했다. 테스트 명령은 현재 pytest 인터프리터 `sys.executable`을 사용하도록 변경하고, Windows 유틸은 활성 venv의 `python`을 Store `python3` 별칭보다 우선하도록 수정·검증 테스트를 추가했다. Windows에서 `tests/core/test_utils.py` 및 `tests/tools/test_shell_exec.py` 전체와 Ruff를 확인한다. 실패가 남으면 실제 선택된 실행 파일과 cmd 인용을 먼저 조사한다.
