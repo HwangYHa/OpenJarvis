@@ -292,3 +292,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 - SQLite 원문에 가상 비밀값이 남지 않고 조회 및 체인 검증이 정상인지 두 이벤트 유형의 회귀를 추가했다. Windows 대상 pytest/Ruff는 아직 확인 전이다. 기존 DB에 이미 저장된 원문 정리, 일반 도구/승인 이벤트의 구조화 감사, Windows 프로세스 수명주기는 후속 범위다.
 
 2026-12-31 Phase 2.3.4 감사 선행 기록: 민감 탐지 이벤트 SQLite 비노출 회귀와 승인/MCP 회귀 Windows 30건, Ruff 통과(사용자 실행 결과). 승인 실행 경로는 연결된 감사 기록기의 선행 저장이 실패하면 승인 소비·도구 실행 전에 HTTP 503으로 중단하도록 수정했고, MCP 일회성 승인에 실패 주입 회귀를 추가했다. 감사 기록기 자체가 없는 별도 임베디드 앱 계약과 이미 실행된 후속 감사 기록의 원자성은 별도로 평가한다. 새 변경의 Windows 대상 pytest/Ruff는 아직 확인 전이다.
+
+2026-12-31 감사 초기화 후속: 승인 선행 감사 Windows pytest 31건과 Ruff 통과. 활성 보안의 `AuditLogger` 초기화 실패를 모든 프로필에서 시작 실패로 전환하고 실패 주입 테스트를 추가했다. Windows에서 `tests/security/test_setup_security.py`, `test_audit.py`, `test_security_approval_routes.py`, `test_mcp_tool_call_approval.py`와 Ruff를 확인한다. 이후 명시적으로 로거 없는 `SecurityContext`를 전달하는 임베디드 서버 계약과 실행 후 감사 실패 처리 범위를 결정한다.
