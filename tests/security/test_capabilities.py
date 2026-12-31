@@ -92,6 +92,7 @@ class TestCapability:
             "computer:control",
             "mcp:connect",
             "mcp:execute",
+            "connector:oauth",
             "external:api",
             "secret:access",
             "system:modify",
