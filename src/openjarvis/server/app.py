@@ -546,6 +546,13 @@ def create_app(
         agent._network_policy = network_policy
     # The app-owned registry is the only place that can resume a trusted web
     # approval. A protected tool with no registry remains fail-closed.
+    if security_enabled and agent_executor is not None:
+        from openjarvis.tools.digest_collect import DigestCollectTool
+
+        for candidate in getattr(agent_executor, "_tools", {}).values():
+            tool = getattr(candidate, "_wrapped", candidate)
+            if isinstance(tool, DigestCollectTool):
+                tool._protected_runtime = True
     if network_policy is not None and agent_executor is not None:
         agent_executor._network_policy = network_policy
         from openjarvis.tools.http_request import HttpRequestTool
