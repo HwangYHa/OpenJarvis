@@ -296,3 +296,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 감사 초기화 후속: 승인 선행 감사 Windows pytest 31건과 Ruff 통과. 활성 보안의 `AuditLogger` 초기화 실패를 모든 프로필에서 시작 실패로 전환하고 실패 주입 테스트를 추가했다. Windows에서 `tests/security/test_setup_security.py`, `test_audit.py`, `test_security_approval_routes.py`, `test_mcp_tool_call_approval.py`와 Ruff를 확인한다. 이후 명시적으로 로거 없는 `SecurityContext`를 전달하는 임베디드 서버 계약과 실행 후 감사 실패 처리 범위를 결정한다.
 
 2026-12-31 감사 로거 누락 후속: 초기화 실패 차단의 Windows pytest 55건 및 Ruff 통과. 승인 실행 선행 감사에서 감사 로거가 아예 없는 경우도 503으로 차단하고 MCP 승인 상태와 HTTP 호출 0건을 확인하는 회귀를 추가했다. Windows에서 `tests/security/test_mcp_tool_call_approval.py`, `tests/security/test_security_approval_routes.py`와 Ruff를 먼저 확인한 뒤 보호 경로 확대 회귀 및 실행 이후 감사 내구성·Windows 프로세스 종료 계약으로 진행한다.
+
+2026-12-31 완료 감사 실패 시 재실행 회귀: 앞선 감사 로거 누락 Windows pytest 22건·Ruff 통과. 완료 감사 쓰기 실패를 주입해 선행 시작 기록, 한 번만 MCP 호출, 재승인 거부, 완료 응답을 확인하는 회귀를 추가했다. Windows 대상 테스트·Ruff 확인 후 완료 결과를 별도 내구성 저장소에 기록/복구할지 설계하고, Windows Job Object 강제 종료 및 Desktop MCP GUI E2E를 이어간다. 이 테스트는 완료 감사의 영속성을 입증하지 않는다.
