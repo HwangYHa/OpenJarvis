@@ -635,3 +635,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 Desktop MCP harness 재검증: 사용자의 Windows PowerShell Parser 오류 0건, 기존 lifecycle `-SelfTest` 통과, 작업 트리 깨끗함. opt-in `-McpServerUrl`/`-McpToolName` 분기는 아직 실제 실행되지 않았다. 테스트 전용 공개 HTTPS MCP 서버가 설정되지 않아 Desktop GUI 승인 E2E 합격은 보류한다.
 
 2026-12-31 Windows shell Job Object 구현 초안: `shell_exec`가 Windows에서 stdin 명령을 기다리는 부트스트랩을 시작하고, kill-on-close Job을 생성·연결한 뒤에만 명령을 전달하도록 변경했다. 할당 실패 시 명령을 전송하지 않고 프로세스·핸들을 정리한다. 타임아웃과 정상 종료 시 Job을 닫아 자손을 종료한다. Windows 전용 자손 지연 쓰기·할당 실패 회귀를 추가했으며 Linux Python AST 구문 검사만 통과했다. Windows pytest/Ruff와 실제 Win32 핸들 동작은 확인 전이다. 기존 별도 `subprocess_sandbox`는 아직 이 경로로 이관하지 않았다.
+
+2026-12-31 Windows Job 회귀 첫 실행: 19 통과·8 실패, Ruff 통과. Python을 호출하는 명령들이 종료 코드 9009로 실패해, stdin을 통한 Python 부트스트랩 방식이 기존 shell 명령 계약을 깨는 것을 확인했다(사용자 Windows 결과). Windows 셸 자체를 `CREATE_SUSPENDED`로 시작하고 Job 할당 후 단일 기본 스레드를 재개하도록 변경했다. 재개 실패 기본 거부 회귀를 추가했다. Linux AST 구문 확인 통과, Windows 재검증 전이다. 수정 결과를 확인하기 전까지 보호 shell 경계를 합격으로 표시하지 않는다.
