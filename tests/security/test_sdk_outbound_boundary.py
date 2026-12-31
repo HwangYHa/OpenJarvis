@@ -79,3 +79,13 @@ def test_protected_digest_never_instantiates_connectors():
     get.assert_not_called()
     assert result.metadata["sources_ok"] == []
     assert len(result.metadata["sources_failed"]) == 2
+
+
+def test_builder_marks_digest_for_managed_sync():
+    from openjarvis.system.builder import SystemBuilder
+
+    tool = DigestCollectTool()
+    assert SystemBuilder._protect_tool_instances(
+        [tool], SimpleNamespace(network_policy=None)
+    ) == [tool]
+    assert tool._protected_runtime is True
