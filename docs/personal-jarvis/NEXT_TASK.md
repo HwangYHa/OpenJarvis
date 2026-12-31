@@ -274,3 +274,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 추가: Deep Research CLI의 토큰 기반 Connector 직접 연결·동기화 우회를 보호 모드에서 기본 거부했다. Windows에서 `tests/security/test_deep_research_cli_boundary.py`, `tests/cli/test_deep_research_setup.py` 및 Ruff를 확인한다. 남은 Connector 직접 호출 진입점과 전체 보호 경로 확대 회귀를 이어간다.
 
 2026-12-31 검증: CLI ask/chat/deep-research 대상 pytest 90건 및 Ruff 통과, 작업 트리 깨끗함. 다음 SDK `Jarvis.ask_full` 도구 생성과 digest 직접 Connector 동기화의 보호 경계 변경을 Windows에서 `tests/security/test_sdk_outbound_boundary.py`, `tests/sdk/test_sdk.py`, `tests/tools/test_digest_collect.py`, `tests/security/test_system_builder_outbound.py` 및 Ruff로 확인한다. digest 원격 수집은 관리형 승인 경로 설계 전까지 보호 모드에서 기본 거부한다. 이후 독립 Connector/OAuth 호출과 Desktop MCP 실제 GUI, 전체 보호 회귀를 진행한다.
+
+2026-12-31 후속: SDK 회귀 35 통과·9 실패는 가상 모델 허용 설정 문제여서 테스트 설정만 수정했다. 서버 `create_app`의 사전 생성 digest 도구 보호도 추가했다. 최신 브랜치를 동기화한 뒤 SDK/digest/SystemBuilder와 `tests/server/test_security_factory_wiring.py`를 함께 확인한다. 보호 모드 digest 원격 수집은 승인 경로가 연결되기 전까지 기본 거부한다.
