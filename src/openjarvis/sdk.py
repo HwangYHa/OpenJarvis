@@ -174,6 +174,7 @@ class Jarvis:
         self._audit_logger: Any = None
         self._capability_policy: Any = None
         self._rate_limiter: Any = None
+        self._security_context: Any = None
         self.memory = MemoryHandle(self._config)
 
         # Set up telemetry
@@ -219,6 +220,7 @@ class Jarvis:
         from openjarvis.security import setup_security
 
         sec = setup_security(self._config, engine, self._bus)
+        self._security_context = sec
         engine = sec.engine
         self._audit_logger = sec.audit_logger
         self._capability_policy = sec.capability_policy
@@ -525,6 +527,13 @@ class Jarvis:
             digest_tools = [DigestCollectTool(), TextToSpeechTool()]
             existing = agent_kwargs.get("tools", [])
             agent_kwargs["tools"] = digest_tools + list(existing)
+
+        if self._config.security.enabled and "tools" in agent_kwargs:
+            from openjarvis.system.builder import SystemBuilder
+
+            agent_kwargs["tools"] = SystemBuilder._protect_tool_instances(
+                list(agent_kwargs.get("tools", [])), self._security_context
+            )
 
         # Wire the SystemPromptBuilder so SOUL.md / MEMORY.md / USER.md reach
         # the model — mirrors ``cli/ask.py`` and ``cli/serve.py``. Guarded so
