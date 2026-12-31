@@ -63,6 +63,21 @@ def build_safe_env(
 
 def kill_process_tree(pid: int) -> None:
     """Kill a process and all its children (best effort)."""
+    if os.name == "nt":
+        # PID-only callers lack the Job handle; this legacy helper is best effort.
+        import psutil
+
+        try:
+            parent = psutil.Process(pid)
+            for child in reversed(parent.children(recursive=True)):
+                try:
+                    child.kill()
+                except psutil.Error:
+                    pass
+            parent.kill()
+        except psutil.Error as exc:
+            logger.debug("Failed to terminate process %d: %s", pid, exc)
+        return
     try:
         os.killpg(os.getpgid(pid), signal.SIGTERM)
     except (OSError, ProcessLookupError) as exc:
@@ -84,7 +99,10 @@ def _run_windows_sandbox(
     from openjarvis.security.windows_job import WindowsProcessJob
 
     result = SandboxResult()
-    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+    with (
+        tempfile.TemporaryFile() as stdout_file,
+        tempfile.TemporaryFile() as stderr_file,
+    ):
         job = WindowsProcessJob()
         proc = None
         try:
@@ -155,7 +173,9 @@ def run_sandboxed(
         # cmd.exe and its descendants must enter the Job before they run.
         env.update(
             (key, value)
-            for key in ("SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+            for key in (
+                "SystemRoot", "SystemDrive", "COMSPEC", "PATHEXT", "TEMP", "TMP"
+            )
             if (value := os.environ.get(key)) is not None and key not in env
         )
         try:
