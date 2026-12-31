@@ -431,12 +431,18 @@ def deep_research_setup(obsidian_vault: Optional[str], skip_chat: bool) -> None:
     all_sources.extend(newly_connected)
 
     if not all_sources:
-        console.print(
-            "[yellow]No data sources detected or connected.[/yellow]\n"
-            "On macOS, ensure Full Disk Access is granted in "
-            "System Settings > Privacy & Security."
-        )
-        sys.exit(1)
+        if protected:
+            console.print(
+                "[yellow]No local sources detected. Remote connector sync "
+                "requires a trusted approval path.[/yellow]"
+            )
+        else:
+            console.print(
+                "[yellow]No data sources detected or connected.[/yellow]\n"
+                "On macOS, ensure Full Disk Access is granted in "
+                "System Settings > Privacy & Security."
+            )
+            sys.exit(1)
 
     # 5. Confirm and ingest
     if not click.confirm("Ingest these sources?", default=True):
