@@ -23,6 +23,10 @@ def builder():
     from openjarvis.system import SystemBuilder
 
     def _minimal_init(self):
+        from openjarvis.core.config import JarvisConfig
+
+        self._config = JarvisConfig()
+        self._config.security.enabled = False
         self._mcp_clients = []
 
     with patch.object(SystemBuilder, "__init__", _minimal_init):
