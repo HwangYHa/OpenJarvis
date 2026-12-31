@@ -306,3 +306,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 Windows Job Object 경계 조사: 보호 도구 `shell_exec`는 Windows에서 `psutil` 자손 열거 후 개별 kill을 사용하고, 별도 `subprocess_sandbox`는 POSIX `setsid`/`killpg`에 의존한다. Job Object 종료는 생성→프로세스 연결→수명주기 보관이 필요하며 실행을 시작한 뒤 연결하면 자손 생성 경쟁이 남는다. 따라서 `CREATE_SUSPENDED`로 생성하고 Job 연결 성공 후 재개하는 Windows 전용 경로와 실패 시 프로세스·핸들 정리, 타임아웃/강제 종료 시 자손 0건 회귀를 먼저 설계한다. 실제 구현과 Windows 검증 전에는 완전한 자손 강제 종료를 보장한다고 기록하지 않는다.
 
 2026-12-31 Windows Job 대상 검증: `shell_exec` Windows Job Object 연결 초안과 실패 주입·자손 지연 쓰기 회귀를 추가했다. Windows에서 `tests/tools/test_shell_exec.py`의 전체 회귀와 Ruff를 먼저 확인하고, 특히 Job 생성·할당 오류, 타임아웃 뒤 자손의 늦은 파일 쓰기, 정상 부모 종료 뒤 자손 정리를 살핀다. 실패 시 보호 도구를 배포하지 않고 원인을 수정한다. 다른 프로세스 실행 경로(`subprocess_sandbox`, 스킬 실행)까지 이 경계가 적용됐다고 간주하지 않는다.
+
+2026-12-31 Windows Job 수정 확인: 부트스트랩 명령 전달 방식의 Windows pytest 8건 실패·Ruff 통과를 받고 실제 `cmd.exe`를 일시 중지 생성해 Job 연결 뒤 재개하도록 교체했다. Windows에서 `tests/tools/test_shell_exec.py` 전체와 Ruff를 다시 실행한다. `psutil` 스레드 조회·Win32 ResumeThread 또는 중첩 Job 할당 실패는 명령 실행 없이 종료되어야 한다. 합격 전에는 이 경계를 활성화된 보호 기능으로 간주하지 않는다.
