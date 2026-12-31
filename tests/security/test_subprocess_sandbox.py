@@ -120,7 +120,8 @@ class TestRunSandboxed:
         assert len(result.stdout) <= 50
 
     def test_non_zero_exit_code(self) -> None:
-        result = run_sandboxed("exit /b 42" if os.name == "nt" else "exit 42", timeout=10.0)
+        command = "exit /b 42" if os.name == "nt" else "exit 42"
+        result = run_sandboxed(command, timeout=10.0)
         assert result.returncode == 42
         assert not result.timed_out
 
@@ -135,6 +136,10 @@ class TestKillProcessTree:
         # Should not raise on a PID that doesn't exist
         kill_process_tree(999999999)
 
+
+
+
+class TestWindowsSandboxJob:
     @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
     def test_windows_timeout_stops_descendant(self, tmp_path: Path) -> None:
         marker = tmp_path / "late.txt"
@@ -171,7 +176,8 @@ class TestKillProcessTree:
     @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
     def test_windows_assignment_failure_never_executes(self, tmp_path: Path) -> None:
         marker = tmp_path / "never.txt"
-        command = _python_cmd(f"from pathlib import Path; Path({str(marker)!r}).touch()")
+        code = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+        command = _python_cmd(code)
         with patch(
             "openjarvis.security.windows_job.WindowsProcessJob.assign",
             side_effect=OSError("assignment failed"),
