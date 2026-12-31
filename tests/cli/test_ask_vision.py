@@ -65,6 +65,8 @@ def _patch_ask(monkeypatch, tmp_path: Path, *, engine_name: str) -> _RecordingEn
     # Keep memory context out of the picture so the user message we inspect is
     # the one the CLI built directly from the query + image.
     cfg.agent.context_from_memory = False
+    # This suite checks image routing and the cloud privacy warning explicitly.
+    cfg.security.local_only = False
     monkeypatch.setattr(_ask_mod, "load_config", lambda: cfg)
 
     engine = _RecordingEngine()
