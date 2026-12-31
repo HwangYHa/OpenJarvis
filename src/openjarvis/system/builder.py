@@ -491,7 +491,7 @@ class SystemBuilder:
                 tool._network_policy = security.network_policy
                 tool._capability_policy = security.capability_policy
                 tool._emergency_stop = security.emergency_stop
-                tool._approval_manager = security.approvals
+                tool._approval_manager = getattr(security, "approvals", None)
                 # A headless builder has no trusted Desktop continuation.
                 tool._approval_registry = None
             protected.append(candidate)
