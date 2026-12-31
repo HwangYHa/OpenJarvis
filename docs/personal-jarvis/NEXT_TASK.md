@@ -278,3 +278,4 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 후속: SDK 회귀 35 통과·9 실패는 가상 모델 허용 설정 문제여서 테스트 설정만 수정했다. 서버 `create_app`의 사전 생성 digest 도구 보호도 추가했다. 최신 브랜치를 동기화한 뒤 SDK/digest/SystemBuilder와 `tests/server/test_security_factory_wiring.py`를 함께 확인한다. 보호 모드 digest 원격 수집은 승인 경로가 연결되기 전까지 기본 거부한다.
 
 2026-12-31 검증: SDK·서버 digest 보호 및 IMAP 3종 추가 기본 거부의 Windows 대상 pytest 120건·하위 테스트 6건, Ruff 통과, 작업 트리 깨끗함. 다음은 Desktop MCP 실제 GUI 도구/인자 승인과 취소·만료·재실행 확인, 최신 프런트엔드 Vitest/빌드·Cargo fmt/check, 그리고 보호 경로 전체 확대 회귀다. 직접 IMAP 동기화는 승인 전송 계약 전까지 비활성이다.
+2026-12-31 확대 회귀 후속: Windows 전체 묶음은 4021 통과·186 실패·79 건너뜀·하위 테스트 41 통과였다. SystemBuilder/MCP/SDK 보안 모의 계약을 정정한 대상 회귀 152건과 CLI/서버 모의 Local-Only 설정 대상 97건이 각각 재검증 통과했고 Ruff도 통과했다(사용자 실행 결과). 전체 186건을 해결했다고 간주하지 않는다. 나머지에는 Windows 비지원 POSIX 권한·프로세스 API, 실계정 의존, 테스트 임시 경로와 사용자 파일 허용 목록 충돌, 다른 CLI/서버 모의 설정 문제가 포함된다. Phase 2.3.3 종료 판정은 보호 경로를 한 번에 실행한 회귀와 실제 Desktop MCP 승인 클릭·거절·재실행·민감 인자 표시 점검 뒤 내린다.
