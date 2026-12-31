@@ -298,3 +298,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2026-12-31 감사 로거 누락 후속: 초기화 실패 차단의 Windows pytest 55건 및 Ruff 통과. 승인 실행 선행 감사에서 감사 로거가 아예 없는 경우도 503으로 차단하고 MCP 승인 상태와 HTTP 호출 0건을 확인하는 회귀를 추가했다. Windows에서 `tests/security/test_mcp_tool_call_approval.py`, `tests/security/test_security_approval_routes.py`와 Ruff를 먼저 확인한 뒤 보호 경로 확대 회귀 및 실행 이후 감사 내구성·Windows 프로세스 종료 계약으로 진행한다.
 
 2026-12-31 완료 감사 실패 시 재실행 회귀: 앞선 감사 로거 누락 Windows pytest 22건·Ruff 통과. 완료 감사 쓰기 실패를 주입해 선행 시작 기록, 한 번만 MCP 호출, 재승인 거부, 완료 응답을 확인하는 회귀를 추가했다. Windows 대상 테스트·Ruff 확인 후 완료 결과를 별도 내구성 저장소에 기록/복구할지 설계하고, Windows Job Object 강제 종료 및 Desktop MCP GUI E2E를 이어간다. 이 테스트는 완료 감사의 영속성을 입증하지 않는다.
+
+2026-12-31 Desktop MCP GUI 검증 준비: 격리 lifecycle harness는 `-InteractiveApproval -McpServerUrl <테스트용 공개 HTTPS MCP URL> -McpToolName <허용 도구명>`을 명시할 때만 MCP 서버 파일과 Desktop의 호스트/도구 한정 권한을 생성한다. 먼저 Windows PowerShell Parser 오류 0건을 확인하고, 전용 서버·도구가 준비되면 격리 Desktop에서 목록 조회→도구/인자 검토→승인 1회·취소/거절·재실행을 사람이 확인한다. 네트워크/실제 호출/GUI는 harness가 자동 합격 처리하지 않는다. 테스트용 서버가 없다면 Phase 2.3.3 GUI 종료 판정은 보류한다.
