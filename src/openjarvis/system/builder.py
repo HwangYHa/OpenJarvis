@@ -474,12 +474,15 @@ class SystemBuilder:
     @staticmethod
     def _protect_tool_instances(tools: list, security: Any) -> list:
         """Headless CLI and scheduler cannot bypass the outbound tool boundary."""
+        from openjarvis.tools.digest_collect import DigestCollectTool
         from openjarvis.tools.http_request import HttpRequestTool
         from openjarvis.tools.web_search import WebSearchTool
 
         protected = []
         for candidate in tools:
             tool = getattr(candidate, "_wrapped", candidate)
+            if isinstance(tool, DigestCollectTool):
+                tool._protected_runtime = True
             if isinstance(tool, HttpRequestTool):
                 tool._protected_runtime = True
             if isinstance(tool, WebSearchTool):
