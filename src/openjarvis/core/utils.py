@@ -81,17 +81,17 @@ def _posix_process_state(pid: int) -> str | None:
 def get_python_executable() -> str:
     """Return the best ``python`` interpreter name on PATH.
 
-    Prefers ``python3`` (Linux/macOS convention); falls back to ``python``
-    (Windows / some minimal Linux distros that ship only ``python``). Returns
-    the literal string ``"python3"`` when neither is found, so callers still
-    get a usable command that will fail with a clear "command not found"
-    rather than an empty string.
+    Windows prefers ``python``, which resolves to the active venv ahead of
+    the WindowsApps ``python3`` Store alias. POSIX prefers ``python3``.
+    A literal command name is returned if neither is on PATH.
 
     The result is a *command name or absolute path* that callers can hand to
     :mod:`subprocess` directly when ``shell=False``, and must be shell-quoted
     (:func:`shlex.quote`) before being interpolated into a ``shell=True``
     command string — paths on Windows often contain spaces.
     """
+    if platform.system() == "Windows":
+        return shutil.which("python") or shutil.which("python3") or "python"
     return shutil.which("python3") or shutil.which("python") or "python3"
 
 
