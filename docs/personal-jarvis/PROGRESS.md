@@ -593,3 +593,9 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 
 - `jarvis deep-research-setup`은 토큰 기반 Notion/Granola/Slack/IMAP/Outlook 소스를 별도 승인 없이 직접 연결·동기화할 수 있었다. 보호 설정에서는 이관되지 않은 원격 토큰 소스 탐색·연결을 건너뛰고 로컬 Notes/iMessage/Obsidian만 대상으로 한다. 보호 ingest API의 원격 소스는 Connector 및 임베더 생성 전에 기본 거부하고, 정책이 없으면 로컬 ingest도 시작하지 않는다. 로컬 임베더에는 아웃바운드 정책을 주입한다.
 - 기존 명시적 비보호 임베디드 ingest는 유지한다. 신규 대상 회귀와 기존 CLI 테스트의 Windows pytest·Ruff는 아직 확인 전이다. 원격 소스 재활성화는 서비스별 승인·중앙 전송 이관 후 진행한다.
+
+### Phase 2.3.3 CLI 회귀 및 SDK digest 경계 (2026-12-31 KST)
+
+- Windows의 ask/chat/deep-research 대상 회귀 90건 및 Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). Local-Only 모의 모델 허용과 구형 도구 확인 프롬프트 테스트의 권한 설정을 각 테스트에만 명시했다.
+- 독립 Python SDK의 `Jarvis.ask_full(..., agent=..., tools=...)`는 CLI/SystemBuilder를 건너뛰고 도구를 생성했다. SDK가 보안 컨텍스트를 보관하고 보호 모드 도구에 공용 정책을 연결한다. 검색은 정책이 없으면 제외되고, HTTP 도구는 보호 모드로 표시한다.
+- `morning_digest`가 직접 생성하는 `DigestCollectTool`은 임의 Connector를 직접 만들어 sync했다. 보호 런타임에서는 이 경로를 기본 거부해 Connector 생성 전 멈춘다. 관리형 승인/동기화 경로가 준비되기 전까지 보호 실행의 digest 수집은 사용할 수 없다. 신규 회귀는 Windows 확인 전이다.
