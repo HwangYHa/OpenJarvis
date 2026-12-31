@@ -614,3 +614,8 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2026-12-31 확인: MCP 도구 인자의 신뢰 Desktop 승인 사유 표시와 영구 감사 기록·승인 응답 비노출을 검사한 추가 Windows 회귀 14건 및 Ruff 통과, 작업 트리 깨끗함(사용자 실행 결과). 실제 Desktop의 MCP 도구 승인 클릭은 테스트 전용 공개 HTTPS MCP 서버와 사용자별 `mcp:connect`/`mcp:execute` 권한을 준비한 뒤 수행한다. 격리 lifecycle harness의 `-InteractiveApproval`은 창을 유지할 뿐 MCP 서버를 구성하거나 승인 클릭 결과를 자동 주장하지 않는다.
 
 2026-12-31 Desktop MCP 실호출 차단 요인: 사용자 로컬 설정 조회에서 `tools.mcp.enabled=True`이지만 `resolve_mcp_servers(...) == []`였다. 따라서 실제 Desktop의 MCP 목록·도구 승인 호출 대상이 없으며 양성 GUI E2E를 통과했다고 기록할 수 없다. 현재 lifecycle harness는 자체 격리 config에 `think,calculator,file_write`만 쓰고 MCP 서버/권한을 구성하지 않으므로, 기존 운영 설정에 서버를 추가하더라도 해당 harness에서 MCP 승인 검증이 자동으로 가능해지는 것은 아니다. 코드 단위·보호 경로 회귀 합격과 GUI 실호출 미검증을 분리해 추적한다.
+
+### Phase 2.3.4 감사 기록 민감값 저장 경계 (2026-12-31 KST)
+
+- `AuditLogger.log()`가 비밀·개인정보 탐지 이벤트의 `matched_text`, 설명 및 `content_preview` 원문을 SQLite에 기록할 수 있었다. 저장 전에 해당 내용을 제거하거나 `[REDACTED]`로 바꾸고, 해시 체인도 저장된 값으로 계산하도록 수정했다. 패턴 이름·심각도·위치는 유지한다.
+- SQLite 원문에 가상 비밀값이 남지 않고 조회 및 체인 검증이 정상인지 두 이벤트 유형의 회귀를 추가했다. Windows 대상 pytest/Ruff는 아직 확인 전이다. 기존 DB에 이미 저장된 원문 정리, 일반 도구/승인 이벤트의 구조화 감사, Windows 프로세스 수명주기는 후속 범위다.
