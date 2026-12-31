@@ -480,7 +480,10 @@ class TestSystemBuilderEngineInstance:
         try:
             inner = system.engine
             while inner is not engine:
-                inner = getattr(inner, "_engine", None) or getattr(inner, "_inner", None)
+                inner = (
+                    getattr(inner, "_engine", None)
+                    or getattr(inner, "_inner", None)
+                )
                 assert inner is not None
             assert inner is engine
             assert system.engine_key == "endpoint"
