@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from urllib.parse import urlsplit
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,14 +51,48 @@ class SourceResolver(ABC):
     def list_skills(self) -> List[ResolvedSkill]:
         """Walk the cache directory and return all discoverable skills."""
 
+    @staticmethod
+    def _checked_git_url(repo_url: str) -> str:
+        """Only explicit HTTPS repositories may be used as skill sources."""
+        parsed = urlsplit(repo_url)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port is not None
+            or not parsed.path.startswith("/")
+            or parsed.path == "/"
+            or parsed.query
+            or parsed.fragment
+            or any(part in ("", ".", "..") for part in parsed.path[1:].split("/"))
+            or "\\" in repo_url
+        ):
+            raise ValueError("Skill source requires a plain HTTPS repository URL")
+        return repo_url
+
     def _sync_git_cache(self, repo_url: str) -> None:
-        """Refresh a usable cache best-effort; an initial clone must succeed."""
+        """Refresh only the requested HTTPS origin; fail before network on mismatch."""
+        expected = self._checked_git_url(repo_url)
         cache = self.cache_dir()
         self.refresh_warning = ""
+        safe_git = [
+            "git", "-c", "protocol.allow=https",
+            "-c", "http.followRedirects=false",
+            "-c", "credential.helper=",
+        ]
         if (cache / ".git").exists():
+            origin = subprocess.run(
+                ["git", "-C", str(cache), "remote", "get-url", "origin"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            if self._checked_git_url(origin) != expected:
+                raise ValueError("Cached skill source origin differs from configured URL")
             try:
                 subprocess.run(
-                    ["git", "-C", str(cache), "pull", "--ff-only"],
+                    [*safe_git, "-C", str(cache), "pull", "--ff-only"],
                     check=True,
                     capture_output=True,
                     text=True,
@@ -72,7 +107,10 @@ class SourceResolver(ABC):
                 logging.getLogger(__name__).warning(self.refresh_warning)
         else:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "clone", repo_url, str(cache)], check=True)
+            subprocess.run(
+                [*safe_git, "clone", "--", expected, str(cache)],
+                check=True,
+            )
 
     def resolve(self, query: str) -> List[ResolvedSkill]:
         """Filter list_skills() by name (substring match).
