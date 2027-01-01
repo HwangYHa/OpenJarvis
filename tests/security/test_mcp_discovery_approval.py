@@ -21,6 +21,7 @@ class MCPDiscoveryApprovalTests(unittest.TestCase):
         state = self.app.state
         state.approval_manager = ApprovalManager()
         state.approval_execution_registry = ApprovalExecutionRegistry()
+        state.audit_logger = MagicMock()
         state.mcp_discovery_catalog = MCPDiscoveryCatalog(ttl_seconds=300)
         state.outbound_network_policy = MagicMock()
         state.capability_policy = MagicMock()
