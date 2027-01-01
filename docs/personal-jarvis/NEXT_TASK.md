@@ -328,3 +328,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 `code_interpreter` Windows 검증: Windows에서 `tests/tools/test_code_interpreter.py`, `tests/security/test_subprocess_sandbox.py`, `tests/tools/test_shell_exec.py`를 한 묶음으로 실행하고 Ruff로 변경 소스·테스트를 확인한다. 할당/재개 실패의 명령 실행 0건과 타임아웃을 우선 확인한다. 이후 외부 스킬 소스 Git 동기화의 네트워크 승인·타임아웃 계약을 별도로 조사한다.
 
 2027-01-01 `code_interpreter` Windows 26건/Ruff 통과. 다음은 외부 스킬 소스 Git pull/clone의 호출 주체와 승인·네트워크 계약을 확인한다. 직접 Git subprocess는 `shell_exec`의 Job 경계를 경유하지 않으므로 외부 네트워크 호출 조건을 확인하기 전에는 Phase 2.3.3 전체 완료로 기록하지 않는다.
+
+2027-01-01 분류 후속: 외부 스킬 Git 동기화는 CLI 사용자가 시작하며 `git` 직접 호출로 정책 전송을 통과하지 않는다. 이 경로를 개인 프로필에서 허용할지, 고정 HTTPS 다운로드 전송으로 이관할지 별도 계약을 결정한다. 현재 완료 판정의 직접 선행 조건은 변경 이후 Windows 보호 경로 확대 회귀와 테스트 서버가 필요한 Desktop MCP GUI E2E다.
