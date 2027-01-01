@@ -653,3 +653,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2027-01-01 Windows sandbox 형식 최종 확인: 사용자 Windows에서 수정 후 `subprocess_sandbox.py` 및 테스트 Ruff 통과, 작업 트리 깨끗함. 바로 앞 Windows sandbox pytest 14건 통과와 함께 대상 경계를 확인했다. 기존 `shell_exec` 대상 46 통과·2 건너뜀도 확인됨. Desktop MCP 승인 GUI E2E는 서버 목록이 비어 있어 아직 실행되지 않았고, 전체 Phase 2.3.3 완료 판정은 남아 있다.
 
 2027-01-01 보호 경로 CI 확대: Windows CI의 셸 대상에 `test_subprocess_sandbox.py`를 추가하고, MCP 승인·Connector/OAuth·SDK/CLI outbound·검색 및 서버 factory 경계 회귀를 별도 Windows 단계로 묶었다. 해당 CI는 `main` 푸시/PR에서 실행되므로 현재 feature 브랜치의 Windows CI 통과 결과는 없다. 범위 점검에서 스킬 manifest 실행은 `ToolExecutor`를 경유하지만 외부 스킬 소스 동기화(`git pull/clone`)와 `code_interpreter` 등 별도 subprocess 경로는 존재한다. 이들을 `shell_exec` Job 경계로 검증했다고 표시하지 않는다.
+
+2027-01-01 Windows `code_interpreter` 자손 종료 초안: 기존 Windows `subprocess.run` 단독 실행을 일시 중지 Python 프로세스→Job 할당→재개→타임아웃/예외 정리로 변경했다. 정상 출력은 임시 파일로 읽고 민감한 호스트 환경은 기존 최소화에 Windows 실행 필수 변수만 추가했다. Job 할당·재개 실패 시 코드 실행 0건 회귀를 추가하고 Windows CI shell 경계 단계에 포함했다. Python AST 및 CI YAML 구문 확인 통과, Windows pytest/Ruff 전이다. AST 검증과 Job은 컨테이너 격리와 동일한 보안 경계가 아니다.
