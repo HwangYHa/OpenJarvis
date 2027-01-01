@@ -24,6 +24,18 @@ def resolver(request, tmp_path):
     return {"hermes": HermesResolver, "openclaw": OpenClawResolver}[kind](root)
 
 
+def source_url_for_test(command):
+    if "hermes" in str(command):
+        from openjarvis.skills.sources.hermes import HERMES_REPO_URL
+
+        return HERMES_REPO_URL
+    if "openclaw" in str(command):
+        from openjarvis.skills.sources.openclaw import OPENCLAW_REPO_URL
+
+        return OPENCLAW_REPO_URL
+    return "https://example.invalid/skills.git"
+
+
 def cached_skill(resolver):
     root = resolver.cache_dir()
     folder = root / "skills" / "research" / "cached"
@@ -36,6 +48,10 @@ def cached_skill(resolver):
 
 
 def failed_pull(command, **kwargs):
+    if "get-url" in command:
+        return subprocess.CompletedProcess(
+            command, 0, stdout=source_url_for_test(command) + "\\n"
+        )
     if "pull" in command:
         raise subprocess.CalledProcessError(1, command, stderr="network unavailable")
     if "rev-parse" in command:
@@ -72,7 +88,14 @@ def test_empty_cache_does_not_hide_refresh_failure(resolver):
 def test_successful_refresh_clears_stale_warning(resolver):
     cached_skill(resolver)
     resolver.refresh_warning = "stale warning"
-    with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)):
+    def successful(command, **kwargs):
+        if "get-url" in command:
+            return subprocess.CompletedProcess(
+                command, 0, stdout=source_url_for_test(command) + "\\n"
+            )
+        return subprocess.CompletedProcess(command, 0)
+
+    with patch("subprocess.run", side_effect=successful):
         resolver.sync()
     assert resolver.refresh_warning == ""
 
@@ -123,3 +146,38 @@ def test_update_does_not_claim_refresh_succeeded(resolver):
         result = CliRunner().invoke(cli, ["skill", "update"])
     assert "may be stale" in result.output
     assert "OK" not in result.output
+
+
+def test_rejects_non_https_source_before_git(tmp_path):
+    resolver = GitHubResolver(tmp_path / "cache", "file:///tmp/skills")
+    with patch("subprocess.run") as run:
+        with pytest.raises(ValueError, match="HTTPS"):
+            resolver.sync()
+    run.assert_not_called()
+
+
+def test_rejects_changed_cache_origin_before_pull(tmp_path):
+    resolver = GitHubResolver(tmp_path / "cache", "https://example.invalid/good.git")
+    cached_skill(resolver)
+    with patch(
+        "subprocess.run",
+        return_value=subprocess.CompletedProcess(
+            [], 0, stdout="https://example.invalid/other.git\\n"
+        ),
+    ) as run:
+        with pytest.raises(ValueError, match="origin differs"):
+            resolver.sync()
+    assert run.call_count == 1
+
+
+def test_clone_disables_redirects_and_non_https_protocols(tmp_path):
+    resolver = GitHubResolver(tmp_path / "cache", "https://example.invalid/skills.git")
+    with patch("subprocess.run") as run:
+        resolver.sync()
+    command = run.call_args.args[0]
+    assert "protocol.allow=https" in command
+    assert "http.followRedirects=false" in command
+    assert "credential.helper=" in command
+    assert command[-3:] == [
+        "--", "https://example.invalid/skills.git", str(resolver.cache_dir())
+    ]
