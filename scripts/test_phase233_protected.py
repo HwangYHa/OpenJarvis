@@ -47,6 +47,8 @@ LINT = (
     "tests/security/test_subprocess_sandbox.py",
     "tests/tools/test_shell_exec.py",
     "tests/tools/test_code_interpreter.py",
+    "tests/security/test_mcp_discovery_approval.py",
+    "tests/server/test_security_factory_wiring.py",
     "scripts/test_phase233_protected.py",
 )
 
