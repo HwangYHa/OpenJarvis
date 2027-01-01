@@ -183,7 +183,12 @@ jobs:
 
       - name: Verify shell subprocess policies
         shell: bash
-        run: uv run pytest tests/tools/test_shell_exec.py tests/security/test_subprocess_sandbox.py -q
+        run: |
+          uv run pytest \
+            tests/tools/test_shell_exec.py \
+            tests/security/test_subprocess_sandbox.py \
+            tests/tools/test_code_interpreter.py \
+            -q
 
       - name: Verify personal approval and outbound boundaries
         shell: bash
