@@ -17,8 +17,8 @@ from openjarvis.skills.sources.openclaw import OpenClawResolver
 
 @pytest.fixture(params=["hermes", "openclaw", "github"])
 def resolver(request, tmp_path):
-    root = tmp_path / "cache"
     kind = request.param
+    root = tmp_path / kind / "cache"
     if kind == "github":
         return GitHubResolver(root, "https://example.invalid/skills.git")
     return {"hermes": HermesResolver, "openclaw": OpenClawResolver}[kind](root)
