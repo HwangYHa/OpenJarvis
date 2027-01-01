@@ -316,3 +316,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 Windows sandbox 검증: Windows에서 `tests/security/test_subprocess_sandbox.py`와 `tests/tools/test_shell_exec.py` 대상 pytest, `src/openjarvis/security/subprocess_sandbox.py` 및 테스트 Ruff를 실행한다. 특히 Windows 정상 종료·타임아웃 뒤 자손의 지연 파일 쓰기 0건, Job 할당 실패 시 명령 실행 0건을 확인한다. 통과하면 나머지 스킬 실행 호출자의 프로세스 경계를 조사한다.
 
 2027-01-01 Windows sandbox 재검증: 첫 실행 40 통과·2 실패와 Ruff import 1건을 수정했다. Windows에서 `tests/security/test_subprocess_sandbox.py` 및 `tests/tools/test_shell_exec.py` 전체를 다시 실행하고 `subprocess_sandbox.py`/테스트 Ruff를 확인한다. Job 할당 실패가 시간 초과 없이 명령 실행 0건으로 반환하는지 우선 검증한다.
+
+2027-01-01 호출자 후속: 스킬 manifest 단계는 `ToolExecutor`를 경유함을 확인했다. Windows sandbox 대상 회귀 결과를 먼저 받고, 실패가 없으면 실제 `run_sandboxed` 호출자와 별도 호스트 프로세스 도구만 좁혀 점검한다. Desktop MCP GUI는 테스트 전용 서버·도구가 필요하다.
