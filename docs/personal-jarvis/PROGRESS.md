@@ -657,3 +657,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2027-01-01 Windows `code_interpreter` 자손 종료 초안: 기존 Windows `subprocess.run` 단독 실행을 일시 중지 Python 프로세스→Job 할당→재개→타임아웃/예외 정리로 변경했다. 정상 출력은 임시 파일로 읽고 민감한 호스트 환경은 기존 최소화에 Windows 실행 필수 변수만 추가했다. Job 할당·재개 실패 시 코드 실행 0건 회귀를 추가하고 Windows CI shell 경계 단계에 포함했다. Python AST 및 CI YAML 구문 확인 통과, Windows pytest/Ruff 전이다. AST 검증과 Job은 컨테이너 격리와 동일한 보안 경계가 아니다.
 
 2027-01-01 Windows `code_interpreter` 대상 검증: 사용자 Windows에서 26건 통과, Ruff 통과, 작업 트리 깨끗함. Job 할당·재개 실패 0회 실행 회귀와 기존 정상·오류·타임아웃 계약을 포함한다. Windows CI 경계 단계는 워크플로 YAML 구문만 확인했으며 CI 실행 결과는 아직 없다.
+
+2027-01-01 외부 스킬 소스 Git 호출 분류: `SourceResolver._sync_git_cache`의 `git pull/clone`은 CLI `jarvis skill install/sync/search/update`에서 resolver.sync()를 호출할 때 사용된다. 스킬 manifest 실행은 별도 `ToolExecutor` 경로다. 이 Git 호출은 현재 `OutboundNetworkPolicy`의 IP 고정 HTTP 전송을 경유하지 않고, 임의 HTTPS/SSH URL을 허용하는 generic GitHub source와 기존 원격 Git 설정을 사용한다. CLI 사용자가 명시적으로 시작하는 경로로 확인했지만 프로필별 네트워크 정책을 만족한다고 단정하지 않는다. 이번 조사에서 Git 동기화 코드는 변경하지 않았다.
