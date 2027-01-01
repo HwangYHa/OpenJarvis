@@ -50,7 +50,7 @@ def cached_skill(resolver):
 def failed_pull(command, **kwargs):
     if "get-url" in command:
         return subprocess.CompletedProcess(
-            command, 0, stdout=source_url_for_test(command) + "\\n"
+            command, 0, stdout=source_url_for_test(command) + "\n"
         )
     if "pull" in command:
         raise subprocess.CalledProcessError(1, command, stderr="network unavailable")
@@ -91,7 +91,7 @@ def test_successful_refresh_clears_stale_warning(resolver):
     def successful(command, **kwargs):
         if "get-url" in command:
             return subprocess.CompletedProcess(
-                command, 0, stdout=source_url_for_test(command) + "\\n"
+                command, 0, stdout=source_url_for_test(command) + "\n"
             )
         return subprocess.CompletedProcess(command, 0)
 
@@ -162,7 +162,7 @@ def test_rejects_changed_cache_origin_before_pull(tmp_path):
     with patch(
         "subprocess.run",
         return_value=subprocess.CompletedProcess(
-            [], 0, stdout="https://example.invalid/other.git\\n"
+            [], 0, stdout="https://example.invalid/other.git\n"
         ),
     ) as run:
         with pytest.raises(ValueError, match="origin differs"):
