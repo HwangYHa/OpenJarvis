@@ -322,3 +322,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 형식 재확인: `tests/security/test_subprocess_sandbox.py`의 Ruff I001 빈 줄을 수정했다. Windows Ruff에서 `src/openjarvis/security/subprocess_sandbox.py`와 해당 테스트를 다시 확인하고 `git status --short`를 확인한다. 이 확인 뒤 보호 프로세스 경계와 잔여 Desktop MCP GUI E2E의 완료 조건을 정리한다.
 
 2027-01-01 대상 회귀 완료 후: Windows sandbox pytest 14건·Ruff 통과, 작업 트리 깨끗함. 다음은 `shell_exec`/`subprocess_sandbox` 변경 이후 보호 경로 확대 회귀를 한 번 실행하고, 테스트 전용 공개 HTTPS MCP 서버·도구가 준비되면 격리 Desktop GUI에서 승인·거절·재실행을 확인한다. 서버가 없으면 GUI 종료 판정은 보류하고 검증하지 않은 범위를 명시한다.
+
+2027-01-01 CI 확대 후 검증: Windows CI에 보호 경계 검사를 추가했다. 사용자 Windows에서 대상 보호 경로 확대 회귀를 한 번 실행해 새 결합 상태를 확인하고, CI는 `main` 대상 PR에서 실행될 때 결과를 확인한다. 별도 `code_interpreter`와 외부 스킬 소스 git 동기화는 각 호출의 권한·네트워크 및 자손 종료 계약을 별도 조사한다. Desktop MCP GUI E2E는 여전히 테스트 전용 서버가 필요하다.
