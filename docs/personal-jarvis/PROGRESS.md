@@ -659,3 +659,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2027-01-01 Windows `code_interpreter` 대상 검증: 사용자 Windows에서 26건 통과, Ruff 통과, 작업 트리 깨끗함. Job 할당·재개 실패 0회 실행 회귀와 기존 정상·오류·타임아웃 계약을 포함한다. Windows CI 경계 단계는 워크플로 YAML 구문만 확인했으며 CI 실행 결과는 아직 없다.
 
 2027-01-01 외부 스킬 소스 Git 호출 분류: `SourceResolver._sync_git_cache`의 `git pull/clone`은 CLI `jarvis skill install/sync/search/update`에서 resolver.sync()를 호출할 때 사용된다. 스킬 manifest 실행은 별도 `ToolExecutor` 경로다. 이 Git 호출은 현재 `OutboundNetworkPolicy`의 IP 고정 HTTP 전송을 경유하지 않고, 임의 HTTPS/SSH URL을 허용하는 generic GitHub source와 기존 원격 Git 설정을 사용한다. CLI 사용자가 명시적으로 시작하는 경로로 확인했지만 프로필별 네트워크 정책을 만족한다고 단정하지 않는다. 이번 조사에서 Git 동기화 코드는 변경하지 않았다.
+
+2027-01-01 Phase 2.3.3 결합 회귀 러너: `scripts/test_phase233_protected.py`를 추가해 MCP/승인·Connector/OAuth·검색·SDK/CLI·감사 및 Windows Job 관련 27개 테스트 파일과 변경 경로 Ruff를 한 명령으로 실행한다. 실행마다 별도 pytest 임시/캐시 경로를 사용하고 테스트 실패 시 Ruff로 넘어가지 않는다. 파일 존재·Python AST·88자 검사 통과, Windows 실제 실행 전이다. Desktop MCP GUI E2E는 테스트 서버 응답 대기 중이다.
