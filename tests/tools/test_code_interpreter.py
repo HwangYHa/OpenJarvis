@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+from unittest.mock import patch
+
+import pytest
+
 from openjarvis.core.registry import ToolRegistry
-from openjarvis.tools.code_interpreter import CodeInterpreterTool
+from openjarvis.tools.code_interpreter import CodeInterpreterTool, _run_windows_code
 
 
 class TestCodeInterpreterTool:
@@ -155,3 +160,29 @@ class TestCodeInterpreterTool:
     def test_registry_registration(self):
         ToolRegistry.register_value("code_interpreter", CodeInterpreterTool)
         assert ToolRegistry.contains("code_interpreter")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+def test_windows_job_assignment_failure_never_runs_code(tmp_path) -> None:
+    marker = tmp_path / "never.txt"
+    code = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+    with patch(
+        "openjarvis.security.windows_job.WindowsProcessJob.assign",
+        side_effect=OSError("assignment failed"),
+    ):
+        with pytest.raises(OSError, match="assignment failed"):
+            _run_windows_code(code, 5, {"SystemRoot": os.environ["SystemRoot"]}, None)
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
+def test_windows_job_resume_failure_never_runs_code(tmp_path) -> None:
+    marker = tmp_path / "never.txt"
+    code = f"from pathlib import Path; Path({str(marker)!r}).touch()"
+    with patch(
+        "openjarvis.security.windows_job.WindowsProcessJob.resume",
+        side_effect=OSError("resume failed"),
+    ):
+        with pytest.raises(OSError, match="resume failed"):
+            _run_windows_code(code, 5, {"SystemRoot": os.environ["SystemRoot"]}, None)
+    assert not marker.exists()
