@@ -649,3 +649,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2027-01-01 스킬 실행 경로 점검: `src/openjarvis/skills/executor.py`의 manifest 단계는 직접 `subprocess.Popen`을 호출하지 않고 `ToolExecutor.execute(ToolCall)`로 위임한다. `SkillTool`도 이 실행기를 사용한다. 따라서 스킬 단계에 `shell_exec`가 지정되면 해당 보호 도구의 Windows Job 경계를 지나지만, 임의 도구 전체에 같은 종료 계약이 적용됐다는 뜻은 아니다. `docker_shell_exec`는 활성 Linux 작업 컨테이너에서만 `docker exec`로 실행하며 호스트 셸의 대체 경로가 아니다. `subprocess_sandbox` 수정의 Windows 재검증은 아직 기다리는 중이다.
 
 2027-01-01 Windows sandbox 재검증: 사용자 Windows에서 `tests/security/test_subprocess_sandbox.py` 14건 모두 통과. Ruff는 테스트 파일 import 뒤 빈 줄 1건(I001)만 실패했고 해당 형식을 수정했다. 형식 수정 후 Windows Ruff 재확인 전이며, 작업 트리 확인 결과는 아직 받지 못했다. `shell_exec` 대상 46 통과·2 건너뜀은 별도 이전 실행 결과다.
+
+2027-01-01 Windows sandbox 형식 최종 확인: 사용자 Windows에서 수정 후 `subprocess_sandbox.py` 및 테스트 Ruff 통과, 작업 트리 깨끗함. 바로 앞 Windows sandbox pytest 14건 통과와 함께 대상 경계를 확인했다. 기존 `shell_exec` 대상 46 통과·2 건너뜀도 확인됨. Desktop MCP 승인 GUI E2E는 서버 목록이 비어 있어 아직 실행되지 않았고, 전체 Phase 2.3.3 완료 판정은 남아 있다.
