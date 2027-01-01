@@ -412,6 +412,7 @@ def test_chat_pending_approval_is_listed_and_resumed_by_the_same_app(
         approvals=approvals,
         emergency_stop=EmergencyStop(),
         ui_sessions=TrustedUISessionManager(),
+        audit_logger=MagicMock(),
     )
     setup = MagicMock(side_effect=AssertionError("CLI security context was rebuilt"))
     monkeypatch.setattr("openjarvis.security.setup_security", setup)
