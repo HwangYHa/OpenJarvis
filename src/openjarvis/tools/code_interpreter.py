@@ -19,9 +19,11 @@ Security model (defense in depth):
 from __future__ import annotations
 
 import ast
+import locale
 import os
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 from openjarvis.core.registry import ToolRegistry
@@ -116,6 +118,54 @@ def _child_limits() -> None:  # pragma: no cover - POSIX-only, runs in child
         pass
 
 
+def _run_windows_code(
+    code: str, timeout: int, env: dict[str, str], cwd: str | None
+) -> subprocess.CompletedProcess[str]:
+    """Run the isolated interpreter inside a Job before its first instruction."""
+    from openjarvis.security.windows_job import WindowsProcessJob
+
+    args = [sys.executable, "-I", "-B", "-S", "-c", code]
+    with (
+        tempfile.TemporaryFile() as stdout_file,
+        tempfile.TemporaryFile() as stderr_file,
+    ):
+        job = WindowsProcessJob()
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                args,
+                stdout=stdout_file,
+                stderr=stderr_file,
+                env=env,
+                cwd=cwd,
+                creationflags=0x00000004,  # CREATE_SUSPENDED
+            )
+            job.assign(proc.pid)
+            job.resume(proc.pid)
+            proc.wait(timeout=timeout)
+            job.close()
+            encoding = locale.getpreferredencoding(False)
+            stdout_file.seek(0)
+            stderr_file.seek(0)
+            return subprocess.CompletedProcess(
+                args,
+                proc.returncode,
+                stdout_file.read().decode(encoding, errors="replace"),
+                stderr_file.read().decode(encoding, errors="replace"),
+            )
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    job.terminate()
+                except OSError:
+                    pass
+                # If assignment failed, the suspended child is outside Job.
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+            job.close()
+
+
 # Small models otherwise invent a result when nothing was printed.
 _NO_OUTPUT = (
     "(no output) Nothing was printed, so there is no result yet."
@@ -190,19 +240,24 @@ class CodeInterpreterTool(BaseTool):
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONNOUSERSITE": "1",
         }
-        # ``preexec_fn`` only exists / is safe on POSIX.
-        preexec = _child_limits if os.name == "posix" else None
+        cwd = os.environ.get("OPENJARVIS_CODE_CWD") or None
 
         try:
-            result = subprocess.run(
-                [sys.executable, "-I", "-B", "-S", "-c", code],
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                env=safe_env,
-                cwd=os.environ.get("OPENJARVIS_CODE_CWD") or None,
-                preexec_fn=preexec,  # noqa: PLW1509 - intentional child hardening
-            )
+            if os.name == "nt":
+                for key in ("SystemRoot", "SystemDrive", "TEMP", "TMP"):
+                    if (value := os.environ.get(key)) is not None:
+                        safe_env[key] = value
+                result = _run_windows_code(code, self._timeout, safe_env, cwd)
+            else:
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-S", "-c", code],
+                    capture_output=True,
+                    text=True,
+                    timeout=self._timeout,
+                    env=safe_env,
+                    cwd=cwd,
+                    preexec_fn=_child_limits,  # noqa: PLW1509
+                )
             output = result.stdout
             if result.stderr:
                 output += ("\n" if output else "") + result.stderr
