@@ -89,7 +89,9 @@ class SourceResolver(ABC):
                 text=True,
             ).stdout.strip()
             if self._checked_git_url(origin) != expected:
-                raise ValueError("Cached skill source origin differs from configured URL")
+                raise ValueError(
+                    "Cached skill source origin differs from configured URL"
+                )
             try:
                 subprocess.run(
                     [*safe_git, "-C", str(cache), "pull", "--ff-only"],
