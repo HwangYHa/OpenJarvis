@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import logging
 import subprocess
-from urllib.parse import urlsplit
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 
 @dataclass(slots=True)
