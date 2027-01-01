@@ -663,3 +663,5 @@ J-01 부분 완료(사용자 확인), J-02 부분 완료, J-03 부분 완료, J-
 2027-01-01 Phase 2.3.3 결합 회귀 러너: `scripts/test_phase233_protected.py`를 추가해 MCP/승인·Connector/OAuth·검색·SDK/CLI·감사 및 Windows Job 관련 27개 테스트 파일과 변경 경로 Ruff를 한 명령으로 실행한다. 실행마다 별도 pytest 임시/캐시 경로를 사용하고 테스트 실패 시 Ruff로 넘어가지 않는다. 파일 존재·Python AST·88자 검사 통과, Windows 실제 실행 전이다. Desktop MCP GUI E2E는 테스트 서버 응답 대기 중이다.
 
 2027-01-01 Phase 2.3.3 결합 회귀 첫 실행: 사용자 Windows에서 518 통과·5 실패(서브테스트 12 통과), 작업 트리 깨끗함. 실패는 MCP discovery 승인 4건(2개 서브케이스 포함)과 chat 승인 1건이 모두 503을 반환한 경우로, 승인 선행 감사 필수 계약을 fixture가 충족하지 않았다. `test_mcp_discovery_approval.py`의 app state 및 `test_security_factory_wiring.py`의 chat SecurityContext에 감사 로거 mock을 추가하고 러너의 Ruff 대상에 두 fixture를 포함했다. 수정 후 Windows 재검증 전이며 런타임의 503 기본 거부는 유지한다.
+
+2027-01-01 Phase 2.3.3 결합 회귀 재검증: 사용자 Windows에서 승인 fixture 대상 12 통과·서브테스트 2 통과, 이어 `scripts/test_phase233_protected.py` 전체 521 통과·서브테스트 14 통과 및 Ruff 통과, 작업 트리 깨끗함. 앞선 503 실패는 fixture 보완으로 해결됐고 제품의 선행 감사 실패 시 503 기본 거부 계약은 유지된다. 실제 Desktop MCP 승인 GUI E2E는 테스트 전용 공개 HTTPS MCP 서버와 안전한 도구가 없어 아직 미검증이다. Windows CI의 main 대상 실행 결과도 아직 확인하지 않았다.
