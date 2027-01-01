@@ -332,3 +332,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 분류 후속: 외부 스킬 Git 동기화는 CLI 사용자가 시작하며 `git` 직접 호출로 정책 전송을 통과하지 않는다. 이 경로를 개인 프로필에서 허용할지, 고정 HTTPS 다운로드 전송으로 이관할지 별도 계약을 결정한다. 현재 완료 판정의 직접 선행 조건은 변경 이후 Windows 보호 경로 확대 회귀와 테스트 서버가 필요한 Desktop MCP GUI E2E다.
 
 2027-01-01 결합 회귀 실행: Windows 브랜치 동기화 뒤 `J:\\OpenJarvis\\.venv\\Scripts\\python.exe scripts\\test_phase233_protected.py`로 보호 경로 묶음을 실행한다. 결과와 Ruff를 확인해 Phase 2.3.3 완료 조건을 갱신한다. 공개 HTTPS 테스트 MCP 서버/도구가 준비되지 않으면 Desktop GUI 승인·거절·재실행 실측은 보류한다.
+
+2027-01-01 결합 회귀 실패 후속: 518 통과·5 실패의 공통 원인인 감사 로거 없는 승인 fixture를 수정했다. Windows에서 MCP discovery 파일과 chat 승인 단일 파라미터 테스트를 먼저 실행한 뒤 `scripts/test_phase233_protected.py` 전체를 한 번 재실행한다. 503 fail-closed 제품 계약은 변경하지 않는다.
