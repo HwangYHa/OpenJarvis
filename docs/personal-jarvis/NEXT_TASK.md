@@ -336,3 +336,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 결합 회귀 실패 후속: 518 통과·5 실패의 공통 원인인 감사 로거 없는 승인 fixture를 수정했다. Windows에서 MCP discovery 파일과 chat 승인 단일 파라미터 테스트를 먼저 실행한 뒤 `scripts/test_phase233_protected.py` 전체를 한 번 재실행한다. 503 fail-closed 제품 계약은 변경하지 않는다.
 
 2027-01-01 확대 회귀 합격 후: Windows 결합 회귀 521 통과·서브테스트 14 통과·Ruff 통과를 확인했다. Phase 2.3.3 완료 판정의 남은 실측은 테스트 전용 공개 HTTPS MCP 서버에서 Desktop 승인·거절·재실행 GUI E2E이며, 서버가 준비되지 않으면 미검증으로 명시한다. 별도로 외부 스킬 소스 Git 동기화의 프로필별 네트워크 계약을 결정하고, main 대상 PR에서 Windows CI 결과를 확인한다. 이미 합격한 전체 회귀는 구체적 변경 없이 반복하지 않는다.
+
+2027-01-01 외부 스킬 Git 경계 검증: Windows에서 `tests/skills/test_source_refresh_fallback.py`, `tests/skills/test_sources.py`, `tests/skills/test_cli_install.py`, `tests/cli/test_skill_cmd.py`를 대상으로 pytest를 실행하고 `base.py`와 수정 테스트를 Ruff 검사한다. 캐시 origin 검증 때문에 기존 mock 명령/원격 주소 가정이 깨지는지 확인한다. 이 단계는 HTTPS 명령 제한이며 `OutboundNetworkPolicy` 편입 또는 로컬 전용 프로필의 원격 동기화 금지 결정은 후속 계약으로 남긴다.
