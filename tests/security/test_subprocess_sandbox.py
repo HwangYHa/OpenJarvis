@@ -19,6 +19,7 @@ from openjarvis.security.subprocess_sandbox import (
     run_sandboxed,
 )
 
+
 def _python_cmd(code: str) -> str:
     args = [sys.executable, "-c", code]
     return subprocess.list2cmdline(args) if os.name == "nt" else shlex.join(args)
