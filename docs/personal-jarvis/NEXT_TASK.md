@@ -326,3 +326,5 @@ AutoSellerAI와 8000 충돌을 피하려면 OpenJarvis Desktop을 시작하는 �
 2027-01-01 CI 확대 후 검증: Windows CI에 보호 경계 검사를 추가했다. 사용자 Windows에서 대상 보호 경로 확대 회귀를 한 번 실행해 새 결합 상태를 확인하고, CI는 `main` 대상 PR에서 실행될 때 결과를 확인한다. 별도 `code_interpreter`와 외부 스킬 소스 git 동기화는 각 호출의 권한·네트워크 및 자손 종료 계약을 별도 조사한다. Desktop MCP GUI E2E는 여전히 테스트 전용 서버가 필요하다.
 
 2027-01-01 `code_interpreter` Windows 검증: Windows에서 `tests/tools/test_code_interpreter.py`, `tests/security/test_subprocess_sandbox.py`, `tests/tools/test_shell_exec.py`를 한 묶음으로 실행하고 Ruff로 변경 소스·테스트를 확인한다. 할당/재개 실패의 명령 실행 0건과 타임아웃을 우선 확인한다. 이후 외부 스킬 소스 Git 동기화의 네트워크 승인·타임아웃 계약을 별도로 조사한다.
+
+2027-01-01 `code_interpreter` Windows 26건/Ruff 통과. 다음은 외부 스킬 소스 Git pull/clone의 호출 주체와 승인·네트워크 계약을 확인한다. 직접 Git subprocess는 `shell_exec`의 Job 경계를 경유하지 않으므로 외부 네트워크 호출 조건을 확인하기 전에는 Phase 2.3.3 전체 완료로 기록하지 않는다.
