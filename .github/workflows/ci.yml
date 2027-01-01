@@ -183,7 +183,7 @@ jobs:
 
       - name: Verify shell subprocess policies
         shell: bash
-        run: uv run pytest tests/tools/test_shell_exec.py -q
+        run: uv run pytest tests/tools/test_shell_exec.py tests/security/test_subprocess_sandbox.py -q
 
       - name: Smoke-test CLI
         shell: bash
